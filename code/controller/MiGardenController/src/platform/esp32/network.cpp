@@ -217,12 +217,13 @@ void Network::after(const Reply& r,Controller& c) {
 }
 void Network::submit(Controller& c) {
     if (!outbound_ || inFlight_ || c.maintenance()) return;
+    // Sample the output and full clock only when a transport attempt is due.
+    if (!policy_.due(monoNow(),wifi_,c.change())) return;
     const auto s=c.snapshot();
     if (!s.time.usable()) {
         if (wifi_ && status_<auth_error) status_=clock_pending;
         return; // no TLS until trustworthy date
     }
-    if (!policy_.due(s.time.mono,wifi_,c.change())) return;
     auto job=std::unique_ptr<Job>(new(std::nothrow) Job);
     if (job) job->reply.reset(new(std::nothrow) Reply);
     if (!job || !job->reply) { status_=queue_error; policy_.permanent(); return; }
