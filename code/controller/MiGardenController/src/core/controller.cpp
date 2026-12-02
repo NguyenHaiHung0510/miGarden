@@ -178,8 +178,10 @@ void Controller::breakStorage() {
 }
 bool Controller::save(Ledger&& next, const std::vector<Event>& reports, bool critical) {
     if (broken_ || !journal_.healthy()) { breakStorage(); return false; }
+    // Persist a consumed schedule slot even when no audit record fits.
+    // A state-only frame cannot consume the reserved report slots.
     if (journal_.queued()+reports.size()>backlogMax ||
-        (!critical && journal_.queued()+reports.size()>backlogMax-(running_ ? 3 : 1))) {
+        (!critical && !reports.empty() && journal_.queued()+reports.size()>backlogMax-(running_ ? 3 : 1))) {
         ++gaps_; ++change_;
         if (critical) breakStorage();
         return false;
