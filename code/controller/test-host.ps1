@@ -20,7 +20,7 @@ $oldPath=$env:Path
 try {
     # The installed MinGW compiler's child executables require its own DLLs first.
     $env:Path=(Split-Path $compilerPath)+[IO.Path]::PathSeparator+$env:Path
-    foreach ($name in @('core_tests','sim','wifi_tests')) {
+    foreach ($name in @('core_tests','sim','wifi_tests','schedule_tests')) {
         & $compilerPath -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -static @include @sources (Join-Path $PSScriptRoot "tests/$name.cpp") -o (Join-Path $build "$name.exe")
         if ($LASTEXITCODE) { throw "Compile failed: $name (exit $LASTEXITCODE)" }
     }
@@ -34,6 +34,8 @@ try {
         if ($LASTEXITCODE) { throw 'Commissioner test failure' }
         & (Join-Path $build 'wifi_tests.exe')
         if ($LASTEXITCODE) { throw 'Wi-Fi test failure' }
+        & (Join-Path $build 'schedule_tests.exe')
+        if ($LASTEXITCODE) { throw 'Schedule test failure' }
     }
     Write-Output "HOST_OUTPUT $build"
 } finally {

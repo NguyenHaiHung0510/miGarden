@@ -71,7 +71,17 @@ Web đọc đúng lịch logic của Zone, desired và report applied cuối đ�
 
 Giờ Hà Nội UTC+7 cố định, không selector. Độ chia cấu hình start/anchor/interval là 1 phút; duration cấu hình là bội 15 giây. Hai độ chia này không phải sai số clock/timer cho phép. [Bốn mẫu pattern](walkthrough/pattern-examples.json) là các phương án thay thế, không đồng thời active; chưa chọn cron/UI/library.
 
-Cửa sổ hiệu lực là [effective_from, effective_until): đầu gồm, cuối loại trừ; null là chưa đặt mốc kết thúc lịch, không cho duration vô hạn. Occurrence tạo START phải đúng pattern/cửa sổ của nội dung đã dùng; START lịch không bắt đầu khi nội dung đó hết hiệu lực. Ngoài cửa sổ có thể ghi skipped/rejected không action. Phiên bắt đầu hợp lệ giữ duration đã bind; biên cuối không tự là STOP. Cutover/late admission chi tiết vẫn là dependency.
+Cửa sổ hiệu lực là [effective_from, effective_until): đầu gồm, cuối loại trừ; null là chưa đặt mốc kết thúc lịch, không cho duration vô hạn. Occurrence tạo START phải đúng pattern/cửa sổ của nội dung đã dùng; START lịch không bắt đầu khi nội dung đó hết hiệu lực. Ngoài cửa sổ có thể ghi skipped/rejected không action. Phiên bắt đầu hợp lệ giữ duration đã bind. Hết hiệu lực lịch chỉ thay cơ hội được xét. Đầu khoảng chặn đã áp dụng là mốc đóng riêng.
+
+#### Khoảng chặn và lượt hẹn trong nội dung đã áp dụng
+
+| Dữ liệu | Ý nghĩa và liên kết lịch sử |
+| --- | --- |
+| Khoảng chặn | ID ổn định trong binding, khoảng tuyệt đối hoặc một tập thứ giờ Hà Nội. Cùng bắt đầu một lượt hoặc cùng lúc xảy ra nhiều khoảng, báo ID nhỏ nhất đang khớp ở biên. Tên/lý do hiển thị thuộc bản bất biến ở app. Tra báo cáo theo `binding_ref/config_ref/block_id`. |
+| Lượt hẹn | ID nguyên cấp tăng dần, phút UTC đã đổi từ giờ Hà Nội, thời lượng bội 15 giây. Giữ ID khi sửa lượt còn ở tương lai. Mỗi phút chứa tối đa một lượt hẹn. App đối chiếu theo `binding_ref/config_ref/reservation_id` cùng `scheduled_at`, nối phiên nếu có `session_id`. |
+| Báo áp dụng | Một `config_ref` chứa policy, lịch logic và hai danh sách. Report `config_applied` mang ref xác nhận cả bundle. Controller giữ mốc phút, ID lớn nhất và trạng thái các lượt đã xét qua reboot. |
+
+Hai danh sách là nội dung hỗ trợ trong cùng bundle. App giữ các revision đã được report tham chiếu. [Shape, đơn vị và ACK](../../contracts/zone-a/v1/schedule-controls.vi.md).
 
 ### 3.3 ScheduledOccurrence
 
@@ -90,7 +100,7 @@ Occurrence có thể không tạo START. start_requested chỉ nói đã tạo i
 
 | Thông tin | Nghĩa |
 |---|---|
-| request_id, kind, trigger_source | START/STOP; schedule/local_button/remote, không danh tính người |
+| request_id, kind, trigger_source | START/STOP; schedule/reservation/local_button/remote, không danh tính người |
 | binding_ref | Target Zone và mapping Controller/Actuator đã resolve bất biến; Session không lặp bộ ref |
 | occurrence_id cho START lịch | Nguồn planned duration/content; không copy config/duration cùng fact |
 | duration_seconds cho START thủ công | Intent hữu hạn đã chốt; không kế thừa lịch active ngẫu nhiên |

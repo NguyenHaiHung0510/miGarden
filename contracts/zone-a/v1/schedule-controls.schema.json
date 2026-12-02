@@ -1,0 +1,232 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "miGarden schedule-controls-v1 extension objects",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/config"
+    },
+    {
+      "$ref": "#/$defs/reporting"
+    }
+  ],
+  "$defs": {
+    "version": {
+      "const": "schedule-controls-v1"
+    },
+    "id": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4294967295
+    },
+    "minute": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:00(?:\\.0{1,9})?(?:Z|\\+00:00)$"
+    },
+    "config_ref": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[!-~]+$"
+    },
+    "block_ref": {
+      "type": "object",
+      "required": [
+        "config_ref",
+        "block_id"
+      ],
+      "properties": {
+        "config_ref": {
+          "$ref": "#/$defs/config_ref"
+        },
+        "block_id": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "additionalProperties": false
+    },
+    "reservation_ref": {
+      "type": "object",
+      "required": [
+        "reservation_id",
+        "scheduled_at"
+      ],
+      "properties": {
+        "reservation_id": {
+          "$ref": "#/$defs/id"
+        },
+        "scheduled_at": {
+          "$ref": "#/$defs/minute"
+        }
+      },
+      "additionalProperties": false
+    },
+    "block": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "block_id",
+            "kind",
+            "start_at",
+            "end_at"
+          ],
+          "properties": {
+            "block_id": {
+              "$ref": "#/$defs/id"
+            },
+            "kind": {
+              "const": "once"
+            },
+            "start_at": {
+              "$ref": "#/$defs/minute"
+            },
+            "end_at": {
+              "$ref": "#/$defs/minute"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "block_id",
+            "kind",
+            "days_of_week",
+            "start_local_time",
+            "duration_minutes"
+          ],
+          "properties": {
+            "block_id": {
+              "$ref": "#/$defs/id"
+            },
+            "kind": {
+              "const": "weekly"
+            },
+            "days_of_week": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 7,
+              "uniqueItems": true,
+              "items": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 7
+              }
+            },
+            "start_local_time": {
+              "type": "string",
+              "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"
+            },
+            "duration_minutes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10080
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "reservation": {
+      "type": "object",
+      "required": [
+        "reservation_id",
+        "at",
+        "duration_seconds"
+      ],
+      "properties": {
+        "reservation_id": {
+          "$ref": "#/$defs/id"
+        },
+        "at": {
+          "$ref": "#/$defs/minute"
+        },
+        "duration_seconds": {
+          "type": "integer",
+          "minimum": 15,
+          "maximum": 10800,
+          "multipleOf": 15
+        }
+      },
+      "additionalProperties": false
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "version",
+        "timezone",
+        "blocks",
+        "reservations"
+      ],
+      "properties": {
+        "version": {
+          "$ref": "#/$defs/version"
+        },
+        "timezone": {
+          "const": "Asia/Saigon"
+        },
+        "blocks": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/block"
+          }
+        },
+        "reservations": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/reservation"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "reporting": {
+      "type": "object",
+      "required": [
+        "version",
+        "build_id",
+        "applied",
+        "active_block",
+        "active_reservation"
+      ],
+      "properties": {
+        "version": {
+          "$ref": "#/$defs/version"
+        },
+        "build_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 96,
+          "pattern": "^[!-~]+$"
+        },
+        "applied": {
+          "type": "boolean"
+        },
+        "active_block": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/block_ref"
+            }
+          ]
+        },
+        "active_reservation": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/reservation_ref"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

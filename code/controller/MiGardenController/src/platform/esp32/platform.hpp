@@ -27,7 +27,8 @@ inline constexpr size_t provisionMax=8192;
 Ms monoNow();
 class WallClock : public ClockPort {
 public:
-    Sample now() override;
+    Sample now() override { return sample(); }
+    static Sample sample();
     static void synchronized(struct timeval*);
     static void connected(bool);
 };
@@ -39,7 +40,7 @@ public:
     void touch();
     bool startEdge(bool& busy);
     Drive read() override;
-    bool open(Ms,Ms,uint32_t,Drive&,Ms) override;
+    bool open(Ms,Ms,uint32_t,Drive&,BlockFence) override;
     Drive close(Reason) override;
 private:
     portMUX_TYPE lock_=portMUX_INITIALIZER_UNLOCKED;

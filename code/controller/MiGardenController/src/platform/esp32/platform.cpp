@@ -157,7 +157,7 @@ ProvisionStatus readProfile(nvs_handle_t h,Provision& p) {
 Ms monoNow() { return esp_timer_get_time()/1000; }
 void WallClock::synchronized(struct timeval*) { lastSync.store(uint32_t(monoNow()/second)+1); }
 void WallClock::connected(bool state) { online.store(state); }
-Sample WallClock::now() {
+Sample WallClock::sample() {
     const Ms mono=monoNow();
     const auto when=lastSync.load();
     if (!when) return {mono,none,Quality::unknown};
@@ -258,7 +258,10 @@ Drive Output::read() {
     portEXIT_CRITICAL(&lock_);
     return state;
 }
-bool Output::open(Ms duration,Ms until,uint32_t stops,Drive& actual,Ms blockDeadline) {
+bool Output::open(Ms duration,Ms until,uint32_t stops,Drive& actual,BlockFence fence) {
+    const auto blockDeadline=fence.deadline();
+    const bool watch=fence.anchor.usable();
+    const bool clockOkay=!watch || fence.check(WallClock::sample())==Reason::none;
     portENTER_CRITICAL(&lock_);
     const auto now=monoNow();
 #ifndef MG_LAB
@@ -266,7 +269,7 @@ bool Output::open(Ms duration,Ms until,uint32_t stops,Drive& actual,Ms blockDead
 #endif
     const bool allowed=duration>0 && duration<=windowSeconds*second && !drive_.on &&
         enabled_ && drive_.usable && timingOkay_ && !drive_.stopHeld && stops==drive_.stops &&
-        now<until && (blockDeadline==none || now<blockDeadline) && beat_!=none && now-beat_<=controlLease;
+        clockOkay && now<until && (blockDeadline==none || now<blockDeadline) && beat_!=none && now-beat_<=controlLease;
     if (allowed) {
         deadline_=now+duration;
         deadlineReason_=Reason::deadline;

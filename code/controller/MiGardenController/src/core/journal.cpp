@@ -125,13 +125,19 @@ Bytes encodeState(const Ledger& d) {
         w.u(0x52,1);w.u(1,1);w.u(uint8_t(d.recoveryCause),1);
         w.time(d.recoveryDebt);w.time(d.recoveryDebtAt);
     }
-    if (d.applied.scheduleControls) {
-        w.u(0x54,1); w.u(1,1);
+    if (d.applied.scheduleControls || d.reservationCeiling) {
+        w.u(0x54,1); w.u(d.reservationCeiling ? 2 : 1,1);
+        if (d.reservationCeiling) w.u(d.applied.scheduleControls,1);
         w.u(d.applied.blocks.size(),1);
         for (const auto& b:d.applied.blocks) {
             w.u(b.id,4); w.u(uint8_t(b.kind),1);
             if (b.kind==BlockKind::once) { w.time(b.start); w.time(b.end); }
             else { w.u(b.localMinute,2); w.u(b.durationMinutes,2); w.u(b.weekdays,1); }
+        }
+        if (d.reservationCeiling) {
+            w.u(d.applied.reservations.size(),1);
+            for (const auto& r:d.applied.reservations) { w.u(r.id,4); w.time(r.at); w.u(r.duration,4); }
+            w.u(d.reservationCeiling,4); w.u(d.reservationDecided,2); w.u(s.reservationId,4);
         }
     }
     return std::move(w.b);
@@ -143,9 +149,12 @@ bool decodeState(const uint8_t* data, size_t bytes, Ledger& d) {
     readConfig(r,d.applied);
     d.applied.scheduleControls=false;
     d.applied.blocks.clear();
+    d.applied.reservations.clear();
+    d.reservationCeiling=0; d.reservationDecided=0;
     auto& s = d.session;
     s.phase=r.en(Session::Phase::unresolved); r.text(s.id); r.text(s.request); r.text(s.config);
-    s.source=r.en(Source::remote); s.duration=int32_t(r.u(4)); s.occurrence=r.time();
+    s.source=r.en(Source::reservation); s.duration=int32_t(r.u(4)); s.occurrence=r.time();
+    s.reservationId=0;
     s.started=r.time(); s.accountedAt=r.time();
     if (s.phase != Session::Phase::idle && (s.id.empty() || s.request.empty() || s.config.empty() ||
         s.source == Source::none || !durationValid(s.duration) || s.duration > windowSeconds ||
@@ -206,8 +215,9 @@ bool decodeState(const uint8_t* data, size_t bytes, Ledger& d) {
     }
     if (r.left() && *r.p==0x54) {
         r.u(1);
-        if (r.u(1)!=1 || d.applied.ref.empty()) return false;
-        d.applied.scheduleControls=true;
+        const auto version=r.u(1);
+        if ((version!=1 && version!=2) || d.applied.ref.empty()) return false;
+        d.applied.scheduleControls=version==1 || r.boolean();
         const auto count=r.u(1);
         if (!r.okay || count>blockMax) return false;
         d.applied.blocks.reserve(count);
@@ -218,8 +228,30 @@ bool decodeState(const uint8_t* data, size_t bytes, Ledger& d) {
             else { b.localMinute=uint16_t(r.u(2)); b.durationMinutes=uint16_t(r.u(2)); b.weekdays=uint8_t(r.u(1)); }
             d.applied.blocks.push_back(b);
         }
+        if (version==2) {
+            const auto reservations=r.u(1);
+            if (!r.okay || reservations>reservationMax) return false;
+            d.applied.reservations.reserve(reservations);
+            for (size_t n=0;n<reservations;++n) {
+                const auto id=uint32_t(r.u(4)); const auto at=r.time(); const auto duration=int32_t(r.u(4));
+                d.applied.reservations.push_back({id,at,duration});
+            }
+            d.reservationCeiling=uint32_t(r.u(4));
+            d.reservationDecided=uint16_t(r.u(2));
+            s.reservationId=uint32_t(r.u(4));
+            if (!d.reservationCeiling || d.reservationDecided>>reservations || s.reservationId>d.reservationCeiling)
+                return false;
+            for (size_t n=0;n<reservations;++n) {
+                const auto& entry=d.applied.reservations[n];
+                if (entry.id>d.reservationCeiling ||
+                    ((d.reservationDecided&reservationBit(n)) && entry.at>d.scheduleFloor)) return false;
+            }
+        }
     }
-    return r.okay && !r.left() && (d.applied.ref.empty() || valid(d.applied));
+    return r.okay && !r.left() && (d.applied.ref.empty() || valid(d.applied)) &&
+        (s.source==Source::reservation)==bool(s.reservationId) &&
+        (!s.reservationId || (s.phase!=Session::Phase::idle && s.occurrence>=0 && s.occurrence%minute==0 &&
+                              s.occurrence<=d.scheduleFloor));
 }
 Bytes encodeEvent(const Event& e) {
     Writer w;
@@ -229,6 +261,7 @@ Bytes encodeEvent(const Event& e) {
     w.time(e.started); w.time(e.ended); w.time(e.occurrence); w.u(e.plannedSeconds,4); w.time(e.outputMs);
     if (requiresSchedule(e)) {
         w.u(0x54,1); w.u(e.blockId,4); w.u(e.scheduleConfig,1);
+        if (e.reservationId) w.u(e.reservationId,4);
     }
     return std::move(w.b);
 }
@@ -236,15 +269,20 @@ bool decodeEvent(const uint8_t* data, size_t bytes, Event& e, bool deferred) {
     Reader r(data,bytes);
     r.text(e.boot); e.sequence=r.u(8); e.kind=r.en(Kind::occurrence_decided); e.occurred=r.time();
     e.quality=r.en(Quality::holdover); r.text(e.config); r.text(e.request); r.text(e.session);
-    e.source=r.en(Source::remote); e.reason=r.en(Reason::schedule_downgrade); e.outcome=r.en(Outcome::rejected);
+    e.source=r.en(Source::reservation); e.reason=r.en(Reason::recurring_priority); e.outcome=r.en(Outcome::rejected);
     e.started=r.time(); e.ended=r.time(); e.occurrence=r.time(); e.plannedSeconds=int32_t(r.u(4)); e.outputMs=r.time();
     if (r.left()) {
         if (r.u(1)!=0x54) return false;
         e.blockId=uint32_t(r.u(4)); e.scheduleConfig=r.boolean();
+        if (r.left()) { e.reservationId=uint32_t(r.u(4)); if (!e.reservationId) return false; }
         if (!requiresSchedule(e) || deferred || e.config.empty() ||
             (e.scheduleConfig && e.kind!=Kind::config_applied)) return false;
     }
     return r.okay && !r.left() && (e.reason==Reason::block_window_active)==bool(e.blockId) &&
+        (e.source==Source::reservation)==bool(e.reservationId) &&
+        (!e.reservationId || (e.occurrence>=0 && e.occurrence%minute==0 &&
+         (e.kind==Kind::session_started || e.kind==Kind::session_ended ||
+          e.kind==Kind::recovered || e.kind==Kind::occurrence_decided))) &&
         (e.sequence || deferred) && e.sequence <= uint64_t(INT64_MAX) &&
         !e.boot.empty() && ((e.occurred == none) == (e.quality == Quality::unknown));
 }
@@ -352,7 +390,8 @@ bool Journal::legacyRebootProof(const Ledger& target) {
     auto same=[&](const Session& s) {
         const auto& t=target.session;
         return s.id==t.id&&s.request==t.request&&s.config==t.config&&s.source==t.source&&
-            s.duration==t.duration&&s.started==t.started&&s.occurrence==t.occurrence&&s.accountedAt==t.accountedAt;
+            s.duration==t.duration&&s.started==t.started&&s.occurrence==t.occurrence&&s.accountedAt==t.accountedAt&&
+            s.reservationId==t.reservationId;
     };
     Bytes b;Ledger previous;
     bool have=false,eligible=false,knownRunning=false;

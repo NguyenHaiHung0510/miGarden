@@ -16,7 +16,7 @@ inline constexpr int ttlSeconds = 45;
 inline constexpr size_t backlogMax = 512, batchMax = 16, remoteBatchMax = 16;
 inline constexpr size_t intervalMax = 768, configHistoryMax = 256;
 inline constexpr size_t deferredStopMax = 16;
-inline constexpr size_t blockMax = 16;
+inline constexpr size_t blockMax = 16, reservationMax = 16;
 inline constexpr size_t idMax = 128;
 inline constexpr char protocol[] = "migarden.zone-a.v1";
 inline constexpr char zone[] = "zone-a";
@@ -48,7 +48,7 @@ inline bool visible(std::string_view s) {
     return true;
 }
 enum class Quality : uint8_t { unknown, synced, holdover };
-enum class Source : uint8_t { none, schedule, local_button, remote };
+enum class Source : uint8_t { none, schedule, local_button, remote, reservation };
 enum class Kind : uint8_t {
     config_applied, config_rejected, request_received, request_rejected,
     session_started, session_ended, fault, recovered, stop_processed, occurrence_decided
@@ -59,7 +59,7 @@ enum class Reason : uint8_t {
     stale_boot, stale_epoch, invalid_duration, expired, invalid_ttl, no_candidate, intent_conflict,
     rolling_limit, interval_capacity, report_capacity, storage_fault, outcome_unknown, output_fault,
     reboot_interrupted, interlock, missed_boundary, deadline, remote_capacity, maintenance, unsafe_output,
-    reboot_interrupted_recovered, block_window_active, schedule_downgrade
+    reboot_interrupted_recovered, block_window_active, schedule_downgrade, recurring_priority
 };
 enum class Outcome : uint8_t {
     none, completed, stopped, fault, unknown, close_requested, already_off, unconfirmed,
@@ -106,15 +106,22 @@ struct Block {
             localMinute==r.localMinute && durationMinutes==r.durationMinutes && weekdays==r.weekdays;
     }
 };
+struct Reservation {
+    uint32_t id = 0;
+    Ms at = none;
+    int32_t duration = 0;
+    bool operator==(const Reservation& r) const { return id==r.id && at==r.at && duration==r.duration; }
+};
 struct Config {
     Id ref;
     Policy policy;
     Schedule schedule;
     bool scheduleControls = false;
     std::vector<Block> blocks;
+    std::vector<Reservation> reservations;
     bool operator==(const Config& r) const {
         return ref==r.ref && policy==r.policy && schedule==r.schedule &&
-            scheduleControls==r.scheduleControls && blocks==r.blocks;
+            scheduleControls==r.scheduleControls && blocks==r.blocks && reservations==r.reservations;
     }
 };
 struct Intent {
@@ -144,6 +151,7 @@ struct Session {
     Ms occurrence = none, started = none, accountedAt = none;
     // armed is a durable reservation, not evidence of OPEN; running has evidence.
     enum class Phase : uint8_t { idle, armed, running, unresolved } phase = Phase::idle;
+    uint32_t reservationId = 0;
 };
 struct Event {
     BootId boot;
@@ -160,8 +168,9 @@ struct Event {
     Ms outputMs = none;
     uint32_t blockId = 0; // current policy and session share config_ref until OFF
     bool scheduleConfig = false;
+    uint32_t reservationId = 0;
 };
-inline bool requiresSchedule(const Event& e) { return e.blockId || e.scheduleConfig; }
+inline bool requiresSchedule(const Event& e) { return e.blockId || e.scheduleConfig || e.reservationId; }
 struct Pending {
     Intent intent;
     uint64_t receivedSequence = 0;
@@ -180,7 +189,11 @@ struct Ledger {
     std::vector<Event> deferredStops; // processed remote STOP, not enqueued; sequence assigned at promotion
     RecoveryCause recoveryCause=RecoveryCause::unspecified;
     Ms recoveryDebt=0,recoveryDebtAt=none; // full planned reservation, never measured output
+    uint32_t reservationCeiling=0; // per-binding high-water ID, including removed entries
+    uint16_t reservationDecided=0; // masks the canonical timestamp-ordered applied queue
 };
+static_assert(reservationMax==std::numeric_limits<uint16_t>::digits);
+inline uint16_t reservationBit(size_t index) { return uint16_t(1U<<index); }
 inline Ms recoveryCharge(const Ledger& l,Ms at) {
     return l.recoveryDebt>0&&(at<l.recoveryDebtAt||at-l.recoveryDebtAt<windowSeconds*second)?l.recoveryDebt:0;
 }
@@ -218,6 +231,7 @@ Ms rollingPeak(const std::vector<Range>&, Range proposed);
 uint64_t idFingerprint(std::string_view);
 EventId eventId(const Event&);
 Id occurrenceId(Ms slot);
+Id reservationOccurrenceId(uint32_t reservationId);
 const char* label(Quality);
 const char* label(Source);
 const char* label(Kind);

@@ -107,3 +107,10 @@ under `backend/tests/fixtures/migarden/`. Apply additive schema, release a
 backward-compatible app, then coordinate the separately authorized app-only
 firmware flash. App rollback keeps 0023/data; production migration downgrade
 is not a rollback step. Host/build proof does not establish device or flow.
+
+## Negotiated blocks and reservations (3a–3b)
+
+[Schedule controls v1](schedule-controls.vi.md) specifies negotiation, config,
+reports and journal compatibility. [Extension shapes](schedule-controls.schema.json)
+check the added objects. The legacy v1 and quiet-health schemas describe the
+unchanged fields and traffic from peers using those contracts.

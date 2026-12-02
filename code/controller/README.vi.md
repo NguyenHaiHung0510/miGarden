@@ -31,6 +31,8 @@ Sau review F1/F3: accounting qua reboot neo ở `accountingFloor` bền và ch�
 
 Lịch xét ranh giới phút theo UTC+7, xử lý once/daily/weekly/interval, hiệu lực [from, until). Một mốc phút Zone A có cùng identity xuyên `config_ref`. Đổi bản cấu hình khi active sẽ chờ lần exchange idle sau; firmware không giữ bản nháp để tự apply lúc rảnh. Apply chỉ tác động kỳ sau phiên/ranh giới cutover; kỳ ngay phút apply nếu chưa chứng minh được an toàn sẽ bỏ qua. Khi mới boot, mất time hoặc nhảy qua ranh giới, firmware không lặp các kỳ đã lỡ. Có clock SNTP, thời gian tiếp tục chạy từ đồng hồ của bo khi offline (holdover); clock mất căn cứ sau reboot thì cấm START. Bộ đếm deadline/accounting dựa vào elapsed time ổn định cùng boot, nên chỉnh giờ không mua thêm hạn mức. Cần SNTP tin cậy lại sau mất điện; firmware không dùng `server_time` của response làm đồng hồ.
 
+Phần mở rộng [schedule-controls-v1](../../contracts/zone-a/v1/schedule-controls.vi.md) thêm tối đa 16 khoảng chặn và 16 lượt hẹn vào cùng bundle. Khi đã áp dụng, khoảng chặn chi phối mọi nguồn START và có thể kết thúc phiên tại biên. Lượt hẹn có phút UTC riêng, đi qua cùng scheduler/arbiter và nhường lịch định kỳ khi trùng phút. Bo lưu ID cao nhất và các lượt đã xét qua reboot/compaction. Binary trước phần mở rộng từ chối journal chứa marker liên quan. Xác minh cả journal hiện hành và artifact đích trước hạ binary.
+
 ### Journal và khả năng phục hồi
 
 Partition bảng **default 4 MiB**: app0 `0x10000`/ `0x140000`, app1 `0x150000`/ `0x140000`; data `spiffs` `0x290000`/ `0x160000`. Dùng LittleFS trên đúng vùng data này, không format/grow khi mount. LAB dùng `lab-v1.journal`, release dùng `release-v1.journal`; ứng dụng không tạo ledger mới khi thiếu/hỏng. Build bọc lệnh erase cả NVS của Arduino khi init lỗi; không đụng user profile hoặc xóa NVS. GC theo trang của NVS và cập nhật file LittleFS vẫn diễn ra trong các write hợp lệ.
@@ -58,6 +60,7 @@ Dùng PowerShell, Arduino CLI 1.6.0, Arduino-ESP32 3.3.12, GNU g++17 trở lên 
 git clone --depth 1 --branch v7.4.3 https://github.com/bblanchon/ArduinoJson.git .local/n01/deps/ArduinoJson
 & .\code\controller\test-host.ps1
 python -B code/controller/tests/verify-wire.py .local/n01/host-builds/HOST_OUTPUT/sim.exe
+python -B code/controller/tests/verify-schedule.py .local/n01/host-builds/HOST_OUTPUT/sim.exe
 & .\code\controller\build-esp32.ps1 -Profile lab -CliConfig .local/arduino-cli.yaml
 & .\code\controller\build-esp32.ps1 -Profile release -CliConfig .local/arduino-cli.yaml
 ```

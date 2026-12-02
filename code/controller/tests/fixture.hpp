@@ -57,10 +57,11 @@ struct Actuator : OutputPort {
         }
     }
     Drive read() override { poll(); return d; }
-    bool open(Ms duration,Ms latest,uint32_t stops,Drive& actual,Ms cutoff) override {
+    bool open(Ms duration,Ms latest,uint32_t stops,Drive& actual,BlockFence armedFence) override {
         if (beforeOpen) beforeOpen();
+        const auto cutoff=armedFence.deadline();
         if (!d.usable || d.stopHeld || d.on || d.stops!=stops || clock.s.mono>=latest ||
-            (cutoff!=none && clock.s.mono>=cutoff)) return false;
+            armedFence.check(clock.s)!=Reason::none || (cutoff!=none && clock.s.mono>=cutoff)) return false;
         d.on=true; d.onAt=clock.s.mono; d.offAt=none; d.offReason=Reason::none;
         deadline=d.onAt+duration; deadlineReason=Reason::deadline;
         if (cutoff!=none && cutoff<deadline) { deadline=cutoff; deadlineReason=Reason::block_window_active; }
@@ -71,7 +72,10 @@ struct Actuator : OutputPort {
         if (d.on) { d.on=false; d.offAt=clock.s.mono; d.offReason=why; ++closes; }
         return d;
     }
-    void pressStop() { if (!d.stopHeld) { d.stopHeld=true; ++d.stops; } close(Reason::stopped); }
+    void pressStop() {
+        if (!d.stopHeld) { d.stopHeld=true; ++d.stops; }
+        if (d.on) { d.on=false; d.offAt=clock.s.mono; d.offReason=Reason::stopped; ++closes; }
+    }
     void releaseStop() { d.stopHeld=false; }
 };
 struct Fixture {

@@ -26,7 +26,9 @@ try {
     $argsBase=@('-std=c++17','-O2','-Wall','-Wextra','-Wpedantic','-Werror','-static')
     $oldSources=@(Get-ChildItem -LiteralPath $oldCore -Filter '*.cpp' -File | ForEach-Object FullName)
     $sources=@(Get-ChildItem -LiteralPath $newCore -Filter '*.cpp' -File | ForEach-Object FullName)
-    & $compilerPath @argsBase @includes -I $oldCore @oldSources (Join-Path $PSScriptRoot 'tests/legacy_reboot_fixture.cpp') -o (Join-Path $out 'legacy_fixture.exe')
+    $legacyFixture=Join-Path $legacy 'code/controller/tests/legacy_reboot_fixture.cpp'
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'tests/legacy_reboot_fixture.cpp') -Destination $legacyFixture
+    & $compilerPath @argsBase @includes -I $oldCore @oldSources $legacyFixture -o (Join-Path $out 'legacy_fixture.exe')
     if($LASTEXITCODE){throw 'Legacy fixture compile failed'}
     & (Join-Path $out 'legacy_fixture.exe') $fixtures
     if($LASTEXITCODE){throw 'Legacy fixture generation failed'}

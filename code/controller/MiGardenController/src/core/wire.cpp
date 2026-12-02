@@ -63,7 +63,7 @@ bool controls(Obj o,Config& c) {
     const auto reservations=o["reservations"].as<JsonArrayConst>();
     if (o.size()!=4 || !equal(o["version"],scheduleExtension) ||
         !equal(o["timezone"],"Asia/Saigon") || blocks.isNull() || blocks.size()>blockMax ||
-        reservations.isNull() || reservations.size()) return false;
+        reservations.isNull() || reservations.size()>reservationMax) return false;
     c.scheduleControls=true;
     c.blocks.reserve(blocks.size());
     for (Obj item:blocks) {
@@ -80,6 +80,14 @@ bool controls(Obj o,Config& c) {
         c.blocks.push_back(b);
     }
     std::sort(c.blocks.begin(),c.blocks.end(),[](const Block& a,const Block& b){return a.id<b.id;});
+    c.reservations.reserve(reservations.size());
+    for (Obj item:reservations) {
+        Reservation r;
+        if (item.size()!=3 || !integer(item["reservation_id"],r.id) || !utcMinute(item["at"],r.at) ||
+            !integer(item["duration_seconds"],r.duration)) return false;
+        c.reservations.push_back(r);
+    }
+    std::sort(c.reservations.begin(),c.reservations.end(),[](const Reservation& a,const Reservation& b){return a.at<b.at;});
     return true;
 }
 bool config(Obj o,Config& c,bool negotiated) {
@@ -119,7 +127,7 @@ bool stop(Obj o,Stop& d) {
     return equal(o["kind"],"stop") && id(o["request_id"],d.request) && id(o["boot_id"],d.boot) &&
         utc(o["confirmed_at"],d.confirmed);
 }
-void snapshot(JsonObject o,const Snapshot& s) {
+void snapshot(JsonObject o,const Snapshot& s,bool extended=false) {
     putUtc(o["observed_at"],s.time.usable() ? s.time.wall : none);
     o["time_quality"]=label(s.time.usable() ? s.time.quality : Quality::unknown);
     o["output"]=s.on?"on":"off";
@@ -127,7 +135,8 @@ void snapshot(JsonObject o,const Snapshot& s) {
         auto a=o["active_session"].to<JsonObject>();
         a["session_id"]=s.active.id.view();
         a["request_id"]=s.active.request.view();
-        a["trigger_source"]=label(s.active.source);
+        a["trigger_source"]=label(!extended && s.active.source==Source::reservation ?
+                                  Source::schedule : s.active.source);
         putUtc(a["started_at"],s.active.started);
         a["duration_seconds"]=s.active.duration;
         a["elapsed_seconds"]=s.elapsedSeconds;
@@ -140,6 +149,10 @@ void snapshot(JsonObject o,const Snapshot& s) {
 void block(JsonObject o,const Id& config,uint32_t id) {
     o["config_ref"]=config.view();
     o["block_id"]=id;
+}
+void reservation(JsonObject o,uint32_t id,Ms at) {
+    o["reservation_id"]=id;
+    putUtc(o["scheduled_at"],at);
 }
 void event(JsonObject o,const Event& e) {
     o["event_id"]=eventId(e).view();
@@ -154,6 +167,7 @@ void event(JsonObject o,const Event& e) {
     if (e.reason!=Reason::none) p["reason"]=label(e.reason);
     if (e.blockId) block(p["block"].to<JsonObject>(),e.config,e.blockId);
     if (e.scheduleConfig) p["schedule_controls"]=scheduleExtension;
+    if (e.reservationId) reservation(p["reservation"].to<JsonObject>(),e.reservationId,e.occurrence);
     switch (e.kind) {
         case Kind::session_started:
             putUtc(p["started_at"],e.started); p["duration_seconds"]=e.plannedSeconds; break;
@@ -165,7 +179,8 @@ void event(JsonObject o,const Event& e) {
             p["outcome"]=label(e.outcome); break;
         case Kind::stop_processed: p["outcome"]=label(e.outcome); break;
         case Kind::occurrence_decided:
-            p["occurrence_id"]=occurrenceId(e.occurrence).view();
+            p["occurrence_id"]=(e.reservationId ? reservationOccurrenceId(e.reservationId) :
+                                occurrenceId(e.occurrence)).view();
             putUtc(p["scheduled_at"],e.occurrence); p["disposition"]=label(e.outcome); break;
         default: break;
     }
@@ -235,10 +250,11 @@ WireError decodeExchange(std::string_view body,Exchange& result) {
 bool encodeExchange(const Id& device,const BootId& boot,const Snapshot& s,const std::vector<Event>& reports,
                     std::string& out,const Health* health,const char* scheduleBuild) {
     if (!visible(device.view()) || !visible(boot.view()) || reports.size()>batchMax) return false;
+    if (scheduleBuild && (!visible(scheduleBuild) || std::strlen(scheduleBuild)>96)) return false;
     JsonDocument doc;
     doc["protocol"]=protocol; doc["device_id"]=device.view(); doc["boot_id"]=boot.view();
     doc["control_epoch"]=s.epoch;
-    snapshot(doc["snapshot"].to<JsonObject>(),s);
+    snapshot(doc["snapshot"].to<JsonObject>(),s,scheduleBuild!=nullptr);
     auto a=doc["reports"].to<JsonArray>();
     for (auto& e:reports) {
         if (!scheduleBuild && requiresSchedule(e)) return false;
@@ -262,7 +278,9 @@ bool encodeExchange(const Id& device,const BootId& boot,const Snapshot& s,const 
         ext["applied"]=s.scheduleControls;
         if (s.blockId) block(ext["active_block"].to<JsonObject>(),s.applied,s.blockId);
         else ext["active_block"]=nullptr;
-        ext["active_reservation"]=nullptr;
+        if (s.active.reservationId)
+            reservation(ext["active_reservation"].to<JsonObject>(),s.active.reservationId,s.active.occurrence);
+        else ext["active_reservation"]=nullptr;
     }
     const size_t n=measureJson(doc);
     if (doc.overflowed() || n>requestBytes) return false;

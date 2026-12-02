@@ -26,6 +26,12 @@ Không cam kết cây luôn khỏe/đủ nước, hoạt động khi mất đi�
 | S1-FR06 | Tưới/dừng từ web theo quyền/đích/hiệu lực và preview/confirm đúng context; hiển thị các mức nhận/thực thi/kết quả | Đã gửi/received/authorized không là đã tưới. Remote context đổi có ý nghĩa phải confirm lại; timeout sau possible execution giữ unknown |
 | S1-FR07 | Dashboard cho biết device/kết nối, desired/applied, phiên đang được báo, lần gần nhất và lần kế tiếp khi xác định được | Dữ liệu cũ/partial/unknown hiện rõ; next planned không là action thật. Không chế soil/flow hoặc metric chưa có |
 
+### Khoảng chặn và lượt hẹn ở Khu A
+
+S1-FR01 bổ sung hai thao tác trên cùng cấu hình đã áp dụng. Người dùng đặt được nhiều khoảng chặn Một lần hoặc Hằng tuần, gồm những khoảng qua nửa đêm hoặc nhiều ngày. Tại đầu khoảng đã áp dụng, bo đóng đầu ra đang chạy và từ chối START của web, nút tại tủ, lịch định kỳ và lượt hẹn. Người dùng thấy nguồn và lý do theo đúng bản cấu hình bo đã dùng. STOP vẫn luôn có ưu tiên.
+
+Người dùng giữ một lịch định kỳ và đặt thêm các lượt hẹn theo phút giờ Hà Nội, có thể sửa hoặc hủy từng lượt. Khi cùng phút, bo xét lịch định kỳ trước và báo kết quả riêng cho lượt hẹn. Lượt đã xử lý, quá giờ hoặc bị chặn kết thúc ở lần xét đó. Xem luồng và các nhánh lỗi tại [Bước 02](02-process-specification.vi.md#khoảng-chặn-và-lượt-hẹn-khu-a).
+
 ## 3. Yêu cầu chất lượng
 
 | ID | Yêu cầu | Giới hạn thiết kế |
