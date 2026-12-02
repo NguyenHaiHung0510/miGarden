@@ -55,6 +55,14 @@ Một phương án đơn giản hơn là yêu cầu `đã dùng hiện tại + t
 
 ## 2. Khi nào được xét tưới tiếp?
 
+### Khoảng chặn và lượt hẹn
+
+Khoảng chặn đã áp dụng dùng giờ Hà Nội và có hiệu lực tại `[start,end)`. Ví dụ chọn thứ Sáu 22:00 trong 10 giờ thì block hết lúc thứ Bảy 08:00. Một khoảng Một lần có thể đặt từ tối thứ Sáu đến sáng thứ Hai. Nhiều khoảng có thể kề hoặc trùng nhau. Bo báo ID khoảng đang áp dụng để web tìm tên và lý do theo đúng revision.
+
+Khi mở đầu ra, bo đặt một deadline monotonic ở mốc sớm nhất giữa hết thời lượng và đầu khoảng chặn kế tiếp. Timer đầu ra và STOP vật lý hoạt động độc lập với xử lý exchange và journal. Luồng điều khiển vẫn kiểm giờ và đóng nếu chạm block hoặc clock mất tin cậy. Sau CLOSE, accounting ghi elapsed thực đã quan sát. Độ trễ giữa mốc giờ và đầu ra tại thiết bị còn cần đo.
+
+Lượt hẹn và lịch định kỳ dùng cùng cửa sổ budget với nút và web. Ví dụ 07:00 có lịch định kỳ và lượt hẹn, bo xét lịch định kỳ trước. Lượt hẹn nhận một kết quả dù không được mở. Sau STOP, hết block, reconnect hoặc reboot, cơ hội đã qua không được phát lại. Bản applied, journal và thời gian tin cậy quyết định mốc tiếp theo. [Trình tự và mã từ chối](../../contracts/zone-a/v1/schedule-controls.vi.md).
+
 Khi khởi động, ESP32 giữ ngõ ra ở trạng thái không cấp OPEN, không tiếp tục phiên dở. [Sơ đồ điều kiện mở của 07](07-functional-view-specification.vi.md#63-start-stop-và-phục-hồi-ở-mức-hành-vi-đã-chọn) cho biết đường STOP; bảng này thêm cách xét phục hồi.
 
 **Đồng hồ khi mất mạng:** Sau khi đã đồng bộ và ESP32 tiếp tục chạy với nguồn giờ đáng tin, không vô hiệu giờ chỉ vì đã offline lâu. Dùng đồng bộ định kỳ có sẵn khi online; chưa cần thêm cấu hình chu kỳ riêng. [Espressif mô tả bộ đếm khi thức và SNTP](https://docs.espressif.com/projects/esp-idf/en/release-v5.5/esp32/api-reference/system/system_time.html). Mất điện có thể làm mất mốc giờ; nếu không xác định được giờ hoặc sổ hạn mức để mở an toàn thì chặn START, vẫn xử lý STOP. Chỉnh giờ khi mạng trở lại không cho chạy bù hay chạy trùng kỳ.

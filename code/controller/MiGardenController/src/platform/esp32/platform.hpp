@@ -27,7 +27,8 @@ inline constexpr size_t provisionMax=8192;
 Ms monoNow();
 class WallClock : public ClockPort {
 public:
-    Sample now() override;
+    Sample now() override { return sample(); }
+    static Sample sample();
     static void synchronized(struct timeval*);
     static void connected(bool);
 };
@@ -39,13 +40,19 @@ public:
     void touch();
     bool startEdge(bool& busy);
     Drive read() override;
-    bool open(Ms,Ms,uint32_t,Drive&) override;
+    bool open(Ms,Ms,uint32_t,Drive&,BlockFence) override;
     Drive close(Reason) override;
+    void beforeClockSet(const timeval&);
+    void afterClockSet();
 private:
     portMUX_TYPE lock_=portMUX_INITIALIZER_UNLOCKED;
     Drive drive_;
     bool enabled_=false, startArmed_=false, startSent_=false, edge_=false, busyEdge_=false, timingOkay_=false;
     Ms deadline_=none, beat_=none, startSince_=none, stopRelease_=none;
+    Reason deadlineReason_=Reason::deadline;
+    BlockFence clockFence_;
+    uint64_t clockGeneration_=0;
+    unsigned clockWriters_=0;
     uint32_t startStop_=0,edgeStop_=0;
     bool pressBlocked_=false;
     void writePin(bool);

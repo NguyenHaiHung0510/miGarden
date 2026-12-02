@@ -31,6 +31,8 @@ Sau review F1/F3: accounting qua reboot neo ở `accountingFloor` bền và ch�
 
 Lịch xét ranh giới phút theo UTC+7, xử lý once/daily/weekly/interval, hiệu lực [from, until). Một mốc phút Zone A có cùng identity xuyên `config_ref`. Đổi bản cấu hình khi active sẽ chờ lần exchange idle sau; firmware không giữ bản nháp để tự apply lúc rảnh. Apply chỉ tác động kỳ sau phiên/ranh giới cutover; kỳ ngay phút apply nếu chưa chứng minh được an toàn sẽ bỏ qua. Khi mới boot, mất time hoặc nhảy qua ranh giới, firmware không lặp các kỳ đã lỡ. Có clock SNTP, thời gian tiếp tục chạy từ đồng hồ của bo khi offline (holdover); clock mất căn cứ sau reboot thì cấm START. Bộ đếm deadline/accounting dựa vào elapsed time ổn định cùng boot, nên chỉnh giờ không mua thêm hạn mức. Cần SNTP tin cậy lại sau mất điện; firmware không dùng `server_time` của response làm đồng hồ.
 
+Phần mở rộng [schedule-controls-v1](../../contracts/zone-a/v1/schedule-controls.vi.md) thêm tối đa 16 khoảng chặn và 16 lượt hẹn vào cùng bundle. Khi đã áp dụng, khoảng chặn chi phối mọi nguồn START và có thể kết thúc phiên tại biên. Lượt hẹn có phút UTC riêng, đi qua cùng scheduler/arbiter và nhường lịch định kỳ khi trùng phút. Bo lưu ID cao nhất và các lượt đã xét qua reboot/compaction. Binary trước phần mở rộng từ chối journal chứa marker liên quan. Xác minh cả journal hiện hành và artifact đích trước hạ binary.
+
 ### Journal và khả năng phục hồi
 
 Partition bảng **default 4 MiB**: app0 `0x10000`/ `0x140000`, app1 `0x150000`/ `0x140000`; data `spiffs` `0x290000`/ `0x160000`. Dùng LittleFS trên đúng vùng data này, không format/grow khi mount. LAB dùng `lab-v1.journal`, release dùng `release-v1.journal`; ứng dụng không tạo ledger mới khi thiếu/hỏng. Build bọc lệnh erase cả NVS của Arduino khi init lỗi; không đụng user profile hoặc xóa NVS. GC theo trang của NVS và cập nhật file LittleFS vẫn diễn ra trong các write hợp lệ.
@@ -42,6 +44,8 @@ Partition bảng **default 4 MiB**: app0 `0x10000`/ `0x140000`, app1 `0x150000`/
 - Các trần còn lại: 256 ref cấu hình đã dùng (qua reboot); 4.096 START ID và 128 STOP ID hợp lệ mỗi boot. Chạm trần ref không thay bundle hiện dùng; thiết bị từ chối START remote mới nếu hết bộ nhớ dedup START. Khi không giữ được STOP ID mới, vẫn CLOSE và khóa START đến boot mới đã phục hồi sổ an toàn. Không nới trần bằng xóa sổ/đổi identity tùy ý. Thời lượng outage xử lý được tùy số record và write load, không chỉ dung lượng app slot.
 
 Output adapter có task kiểm mỗi 5 ms, đọc STOP thô và giữ khóa đến khi nhả ổn định 35 ms. START chỉ nhận cạnh nhấn sau mức nhả ổn định, không lặp vì giữ. Output dừng theo deadline hoặc lease của control task mất 2 giây; task control có watchdog trong release. HTTPS dùng task khác. Flash stall/RTOS/reset và mức S khi bo mất điện/sự cố driver chưa được đo, vì vậy các con số này chưa là giới hạn phản ứng ở tủ. Giữ van khóa tay độc lập theo [operations](../../docs/operations.md).
+
+Khi có khoảng chặn, firmware lấy mẫu UTC ngoài khóa GPIO và kiểm lại trong khóa bằng `esp_timer_get_time()`. Mẫu phải dưới 1.000 µs tại lần kiểm ngay trước GPIO và thuộc cùng đoạn giữa hai lần ghi giờ. Build bọc `settimeofday` của SNTP immediate để lượt ghi giờ và lệnh mở có thứ tự xác định qua cùng khóa. SDK thực hiện việc đổi giờ ngoài khóa. Nếu giờ đề xuất không hợp lệ hoặc đưa phiên qua biên, output đóng trước lần ghi giờ. Với hiệu chỉnh nhỏ trong khoảng cho phép, deadline chỉ có thể được rút ngắn. Đường này không thêm task. Mốc 1.000 µs là kiểm tuổi mẫu, còn thời gian thực tế từ mẫu đến chân GPIO và giới hạn của timer khi flash stall cần đo trên bo.
 
 PM disposition F2: task có thể đóng trễ deadline danh nghĩa. Sổ giữ elapsed thực
 (host kiểm delay7ms và reboot), không ép bằng planned duration hoặc tự giảm
@@ -58,6 +62,7 @@ Dùng PowerShell, Arduino CLI 1.6.0, Arduino-ESP32 3.3.12, GNU g++17 trở lên 
 git clone --depth 1 --branch v7.4.3 https://github.com/bblanchon/ArduinoJson.git .local/n01/deps/ArduinoJson
 & .\code\controller\test-host.ps1
 python -B code/controller/tests/verify-wire.py .local/n01/host-builds/HOST_OUTPUT/sim.exe
+python -B code/controller/tests/verify-schedule.py .local/n01/host-builds/HOST_OUTPUT/sim.exe
 & .\code\controller\build-esp32.ps1 -Profile lab -CliConfig .local/arduino-cli.yaml
 & .\code\controller\build-esp32.ps1 -Profile release -CliConfig .local/arduino-cli.yaml
 ```

@@ -3,8 +3,43 @@
 #include <cstdio>
 
 namespace mg {
+namespace {
+constexpr Ms week = 7 * day;
+Ms weekTime(Ms wall) {
+    return (wall+7*60*minute+3*day)%week; // 1970-01-01 was Thursday
+}
+bool blocksValid(const Config& c) {
+    if ((!c.scheduleControls && !c.blocks.empty()) || c.blocks.size()>blockMax) return false;
+    uint32_t previous=0;
+    for (const auto& b:c.blocks) {
+        if (b.id<=previous) return false; // canonical order also rejects duplicates
+        previous=b.id;
+        if (b.kind==BlockKind::once) {
+            if (b.start<minUtc || b.end>maxUtc || b.start>=b.end ||
+                b.start%minute || b.end%minute || b.weekdays || b.localMinute || b.durationMinutes) return false;
+        } else if (b.kind==BlockKind::weekly) {
+            if (b.start!=none || b.end!=none || !b.weekdays || b.weekdays>=128 ||
+                b.localMinute>=1440 || !b.durationMinutes || b.durationMinutes>week/minute) return false;
+        } else return false;
+    }
+    return true;
+}
+bool reservationsValid(const Config& c) {
+    if (c.reservations.empty()) return true;
+    if (!c.scheduleControls || c.reservations.size()>reservationMax ||
+        (c.schedule.enabled && c.schedule.type==Recurrence::once)) return false;
+    Ms previous=none;
+    for (auto i=c.reservations.begin();i!=c.reservations.end();++i) {
+        if (!i->id || i->at<minUtc || i->at>maxUtc || i->at%minute || i->at<=previous ||
+            !durationValid(i->duration) || i->duration>c.policy.session ||
+            std::any_of(c.reservations.begin(),i,[&](const Reservation& r){return i->id==r.id;})) return false;
+        previous=i->at;
+    }
+    return true;
+}
+}
 bool valid(const Config& c) {
-    if (!visible(c.ref.view())) return false;
+    if (!visible(c.ref.view()) || !blocksValid(c) || !reservationsValid(c)) return false;
     const auto& p = c.policy;
     const auto& s = c.schedule;
     if (!durationValid(p.manual) || !durationValid(p.session) || !durationValid(p.cumulative) ||
@@ -25,6 +60,54 @@ bool valid(const Config& c) {
             return atMinute && s.intervalMinutes > 0 && s.localMinute == 0 && s.weekdays == 0;
     }
     return false;
+}
+uint32_t activeBlock(const Config& c, Ms wall) {
+    if (c.blocks.empty() || wall<minUtc || wall>maxUtc) return 0;
+    const Ms inWeek=weekTime(wall);
+    for (const auto& b:c.blocks) {
+        if (b.kind==BlockKind::once) {
+            if (b.start<=wall && wall<b.end) return b.id;
+        } else {
+            for (int d=0;d<7;++d) if (b.weekdays&(1U<<d)) {
+                const Ms elapsed=(inWeek+week-d*day-b.localMinute*minute)%week;
+                if (elapsed<b.durationMinutes*minute) return b.id;
+            }
+        }
+    }
+    return 0;
+}
+BlockStart nextBlockStart(const Config& c, Ms wall) {
+    BlockStart first;
+    const auto offer=[&](Ms at,uint32_t id) {
+        if (at>wall && at<=maxUtc && (first.wall==none || at<first.wall)) first={at,id};
+    };
+    if (c.blocks.empty() || wall<minUtc || wall>maxUtc) return first;
+    const Ms inWeek=weekTime(wall);
+    for (const auto& b:c.blocks) {
+        if (b.kind==BlockKind::once) offer(b.start,b.id);
+        else for (int d=0;d<7;++d) if (b.weekdays&(1U<<d)) {
+            const Ms elapsed=(inWeek+week-d*day-b.localMinute*minute)%week;
+            offer(wall+week-elapsed,b.id);
+        }
+    }
+    return first;
+}
+Ms previousBlockEnd(const Config& c, Ms wall) {
+    if (c.blocks.empty() || wall<minUtc || wall>maxUtc) return none;
+    Ms latest=none;
+    const auto inWeek=weekTime(wall);
+    for (const auto& b:c.blocks) {
+        if (b.kind==BlockKind::once) {
+            if (b.end<=wall) latest=std::max(latest,b.end);
+        } else {
+            for (int d=0;d<7;++d) if (b.weekdays&(1U<<d)) {
+                const auto end=(d*day+(b.localMinute+b.durationMinutes)*minute)%week;
+                const auto elapsed=(inWeek+week-end)%week;
+                latest=std::max(latest,wall-elapsed);
+            }
+        }
+    }
+    return latest;
 }
 Ms slotOf(Ms wall) { return wall < 0 ? none : wall / minute * minute; }
 bool due(const Schedule& s, Ms slot) {
@@ -69,11 +152,16 @@ Id occurrenceId(Ms slot) {
     std::snprintf(b, sizeof b, "zone-a.%lld", static_cast<long long>(slot / minute));
     Id id; id.set(b); return id;
 }
+Id reservationOccurrenceId(uint32_t reservationId) {
+    char b[32];
+    std::snprintf(b,sizeof b,"zone-a.r.%lu",static_cast<unsigned long>(reservationId));
+    Id id; id.set(b); return id;
+}
 const char* label(Quality x) {
     constexpr const char* v[] = {"unknown","synced","holdover"}; return v[unsigned(x)];
 }
 const char* label(Source x) {
-    constexpr const char* v[] = {"","schedule","local_button","remote"}; return v[unsigned(x)];
+    constexpr const char* v[] = {"","schedule","local_button","remote","reservation"}; return v[unsigned(x)];
 }
 const char* label(Kind x) {
     constexpr const char* v[] = {"config_applied","config_rejected","request_received","request_rejected",
@@ -86,7 +174,8 @@ const char* label(Reason x) {
         "CONTEXT_CHANGED","STALE_BOOT","STALE_EPOCH","INVALID_DURATION","EXPIRED","INVALID_TTL","NO_CANDIDATE",
         "INTENT_CONFLICT","ROLLING_LIMIT","INTERVAL_CAPACITY","REPORT_CAPACITY","STORAGE_FAULT","OUTCOME_UNKNOWN",
         "OUTPUT_FAULT","REBOOT_INTERRUPTED","INTERLOCK","MISSED_BOUNDARY","DEADLINE","REMOTE_CAPACITY",
-        "MAINTENANCE","UNSAFE_OUTPUT","REBOOT_INTERRUPTED_RECOVERED"};
+        "MAINTENANCE","UNSAFE_OUTPUT","REBOOT_INTERRUPTED_RECOVERED","BLOCK_WINDOW_ACTIVE","SCHEDULE_DOWNGRADE",
+        "RECURRING_PRIORITY"};
     return v[unsigned(x)];
 }
 const char* label(Outcome x) {

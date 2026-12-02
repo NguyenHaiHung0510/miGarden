@@ -83,6 +83,7 @@ Result exchangeHttps(const Provision& profile,const std::string& payload) {
         esp_http_client_set_header(h,"Content-Type","application/json")==ESP_OK &&
         esp_http_client_set_header(h,"Accept","application/json")==ESP_OK &&
         esp_http_client_set_header(h,"X-MiGarden-Extension","quiet-health-v1")==ESP_OK &&
+        esp_http_client_set_header(h,"X-MiGarden-Schedule-Extension",scheduleExtension)==ESP_OK &&
         esp_http_client_set_header(h,"Connection","close")==ESP_OK &&
         esp_http_client_set_post_field(h,payload.data(),payload.size())==ESP_OK;
     const auto code=configured?esp_http_client_perform(h):ESP_FAIL;
@@ -99,7 +100,7 @@ Result exchangeHttps(const Provision& profile,const std::string& payload) {
 struct Network::Job {
     std::unique_ptr<Reply> reply;
     std::string request;
-    bool health=false;
+    bool optionalBody=false;
 };
 bool Network::begin(Provision&& p) {
     provision_=std::move(p);
@@ -170,9 +171,9 @@ void Network::work() {
                 reply->accepted=decodeExchange(r.body,reply->exchange)==WireError::none;
                 if (reply->accepted && ((r.status==202)!=reply->exchange.waiting)) reply->accepted=false;
                 status_=reply->accepted?idle:wire_error;
-            } else if (r.status==422 && job->health) {
+            } else if (r.status==422 && job->optionalBody) {
                 // The old strict v1 server rejects the optional root. Retry the
-                // exact control/report payload without health; no ACK was given.
+                // v1 body and retain any unacknowledged extended reports.
                 reply->downgraded=true; status_=idle;
             } else if (r.status==401 || r.status==403) status_=auth_error;
             else if (r.status==409) status_=serial_conflict;
@@ -195,6 +196,7 @@ Network::Reply* Network::take() {
 void Network::after(const Reply& r,Controller& c) {
     if (r.downgraded) {
         quietHealth_=false;
+        scheduleControls_=false;
         policy_.ok(monoNow(),!c.idle(),true,-1,r.headerRetry);
         return;
     }
@@ -207,8 +209,11 @@ void Network::after(const Reply& r,Controller& c) {
             return; // not authenticated freshness, no controller input or ACK
         }
         quietHealth_=x.quietHealth;
+        const bool newlyNegotiated=x.scheduleControls && !scheduleControls_;
+        scheduleControls_=x.scheduleControls;
         const bool hint=foregroundHint(x,r.idleRequest,r.sent.empty());
-        const bool progress=(!x.acked.empty()&&c.queued())||c.change()!=lastSubmitted_;
+        const bool progress=((newlyNegotiated || !x.acked.empty()) && c.queued()) ||
+                            c.change()!=lastSubmitted_;
         const int delay=x.retryAfter==2&&!hint?-1:x.retryAfter;
         const bool soft=hint||(x.quietHealth&&(x.retryAfter<0||x.retryAfter==2));
         policy_.ok(monoNow(),!c.idle(),progress,delay,r.headerRetry,soft,quietHealth_);
@@ -217,16 +222,17 @@ void Network::after(const Reply& r,Controller& c) {
 }
 void Network::submit(Controller& c) {
     if (!outbound_ || inFlight_ || c.maintenance()) return;
+    // Sample the output and full clock only when a transport attempt is due.
+    if (!policy_.due(monoNow(),wifi_,c.change())) return;
     const auto s=c.snapshot();
     if (!s.time.usable()) {
         if (wifi_ && status_<auth_error) status_=clock_pending;
         return; // no TLS until trustworthy date
     }
-    if (!policy_.due(s.time.mono,wifi_,c.change())) return;
     auto job=std::unique_ptr<Job>(new(std::nothrow) Job);
     if (job) job->reply.reset(new(std::nothrow) Reply);
     if (!job || !job->reply) { status_=queue_error; policy_.permanent(); return; }
-    const auto records=c.reports();
+    const auto records=c.reports(scheduleControls_);
     job->reply->idleRequest=c.idle()&&records.empty()&&!c.ledger().pending.receivedSequence;
     Health health;
     health.build=buildId; health.uptime=s.time.mono/second;
@@ -236,8 +242,9 @@ void Network::submit(Controller& c) {
     const auto current=status_.load();
     health.sync=current==idle?"OK":current==transient_error?"RETRY":
         current==wifi_pending?"WIFI_PENDING":current==clock_pending?"CLOCK_PENDING":"UNKNOWN";
-    job->health=quietHealth_;
-    if (!encodeExchange(provision_.device,c.bootId(),s,records,job->request,job->health?&health:nullptr)) {
+    job->optionalBody=quietHealth_ || scheduleControls_;
+    if (!encodeExchange(provision_.device,c.bootId(),s,records,job->request,
+                        quietHealth_ ? &health : nullptr,scheduleControls_ ? buildId : nullptr)) {
         status_=wire_error; policy_.permanent(); return;
     }
     for (const auto& e:records) job->reply->sent.push_back(eventId(e));

@@ -56,6 +56,8 @@ Mong muốn tưới một Zone theo ngày/giờ/quy tắc lặp, hiệu lực, d
 
 Một lịch nhắm một Zone. **mỗi Zone tối đa một lịch logic đang bật/áp dụng tại local để xử lý cơ hội đến hạn**. Zero là chưa có lịch hoạt động, không loại tưới thủ công. Quan hệ active này không ấn định số bản ghi lịch sử/inactive phải lưu.
 
+Khu A có thể đặt trước các cơ hội riêng và cấu hình khoảng chặn trong cùng bundle của Zone. Một lượt hẹn đi qua cùng scheduler và có kết quả riêng; trong phút trùng, lịch định kỳ được xét trước. [Thông tin hỗ trợ trong Bước 04](04-information-model.vi.md#khoảng-chặn-và-lượt-hẹn-trong-nội-dung-đã-áp-dụng).
+
 Desired version mới và applied version cũ của cùng lịch không phải hai lịch đang hoạt động. Sửa/pause trên web chưa áp dụng thì không được báo local đã đổi; khi chuyển phiên bản hoặc thay lịch hoạt động phải giữ at-most-one/no-double/no-catch-up, không làm hai lịch cùng tác động cho một cơ hội. Cách cutover cụ thể để bước 04/08–09. Chưa tự thêm nhiều quy tắc phức tạp, nhiều lịch độc lập hoặc lịch Area/nhóm.
 
 Sau khi applied, sửa/pause chỉ chi phối các occurrence tương lai; không restart, rút/kéo duration hay thay context đã bind của phiên đang chạy theo bản lịch mới. Muốn yêu cầu dừng phiên dùng STOP riêng; STOP/cutoff/giám sát an toàn vẫn có hiệu lực độc lập, không phải giữ phiên chạy bất chấp lỗi.

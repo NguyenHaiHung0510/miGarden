@@ -63,6 +63,7 @@ int main(int argc,char** argv) {
     }
     std::cout<<std::unitbuf; // parent can read one response after each stdin line
     Fixture f;
+    bool scheduleControls=false;
     std::string line;
     while (std::getline(std::cin,line)) {
         std::istringstream cmd(line);
@@ -74,7 +75,10 @@ int main(int argc,char** argv) {
             const auto pos=line.find(' ');
             Exchange x;
             if (pos==line.npos || decodeExchange(std::string_view(line).substr(pos+1),x)!=WireError::none) validCommand=false;
-            else { f.exchange(x); showExchange=true; }
+            else {
+                if (!x.waiting) { f.exchange(x); scheduleControls=x.scheduleControls; }
+                showExchange=true;
+            }
         } else if (word=="advance" || word=="gap") {
             Ms n;
             if (!(cmd>>n) || n<0 || n>day) validCommand=false;
@@ -94,14 +98,15 @@ int main(int argc,char** argv) {
         } else if (word=="start") f.tick(true);
         else if (word=="stop") { f.actuator.pressStop(); f.tick(); }
         else if (word=="release") { f.actuator.releaseStop(); f.tick(); }
-        else if (word=="reboot") f.reboot();
+        else if (word=="reboot") { f.reboot(); scheduleControls=false; }
         else if (word=="quit") return 0;
         else if (word!="diag") validCommand=false;
         if (!validCommand) std::cout<<"{\"error\":\"command_or_wire\"}\n";
         else if (showExchange) {
-            const auto events=f.offer();
+            const auto events=f.offer(scheduleControls);
             std::string out;
-            if (encodeExchange(device,f.c->bootId(),f.c->snapshot(),events,out))
+            if (encodeExchange(device,f.c->bootId(),f.c->snapshot(),events,out,
+                               nullptr,scheduleControls ? "synthetic-host" : nullptr))
                 std::cout<<out<<"\n";
             else std::cout<<"{\"error\":\"encode\"}\n";
         } else {

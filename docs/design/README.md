@@ -34,7 +34,7 @@ Zone là đơn vị điều khiển, lịch và lịch sử. Area nhóm Zone, m�
 | Zone thay mô hình quản lý chậu | SAFE11, LC03: đúng đích/context, preview/history theo Zone | DM01–04, DR01/07, binding bất biến; không Pot/placement/assignment hoặc outlet/circuit registry |
 | Một Controller, lịch tối thiểu | FR01/02, UC01/02 | DM03/05, DR12; desired/applied khác nhau không là hai lịch hoạt động |
 | Giữ lịch sử đúng nội dung | FR04/05, LC02/03, UC05 | IF01–07; content_ref/binding_ref; Session resolve qua START, không lookup latest config |
-| Ba nguồn đi chung safety | SAFE01–11; LC01 STOP/pending; START bận bị từ chối | DR03–15; all-source cumulative budget, common-source unknown block, no-double/no-catch-up/no-replay |
+| Một bộ phân xử an toàn | SAFE01–11; LC01 STOP/pending; lịch định kỳ, lượt hẹn, nút và web cùng chịu khoảng chặn đã áp dụng; START bận bị từ chối | DR03–15; all-source cumulative budget, common-source unknown block, no-double/no-catch-up/no-replay |
 | Giờ và độ chia cấu hình | Hà Nội UTC+7; start/interval 1 phút, duration 15 giây | once/daily/weekly/interval; độ chia không là clock accuracy hoặc water default |
 | Loại bỏ nghĩa vụ kế thừa | Không tự thêm notification lifecycle, inventory/placement CRUD | Không Source/Area/Controller inventory CRUD, revision/application management hoặc GroupRun/Step |
 
