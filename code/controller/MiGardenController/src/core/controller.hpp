@@ -20,7 +20,8 @@ class OutputPort {
 public:
     virtual ~OutputPort() = default;
     virtual Drive read() = 0;
-    virtual bool open(Ms duration, Ms latestStartExclusive, uint32_t observedStops, Drive& actual) = 0;
+    virtual bool open(Ms duration, Ms latestStartExclusive, uint32_t observedStops, Drive& actual,
+                      Ms blockDeadline = none) = 0;
     virtual Drive close(Reason) = 0;
 };
 
@@ -34,7 +35,7 @@ public:
     void tick(bool localStart = false, bool busyEdge = false,
               const Exchange* inbound = nullptr, const std::vector<EventId>& sent = {});
     Snapshot snapshot();
-    std::vector<Event> reports();
+    std::vector<Event> reports(bool includeSchedule = true);
     bool enterMaintenance();
     void leaveMaintenance();
     bool idle() const { return !running_; }
@@ -54,10 +55,10 @@ private:
     BootId bootId_;
     Ledger state_;
     bool running_ = false, broken_ = false, possible_ = false, maintenance_ = false;
-    uint32_t epoch_ = 0, observedStops_ = 0;
+    uint32_t epoch_ = 0, observedStops_ = 0, cutoffBlock_ = 0;
     uint64_t localCounter_ = 0, change_ = 1, gaps_ = 0, offeredSequence_ = 0;
     Sample prior_, anchor_;
-    Ms lastMonotonic_ = none, lastProbe_ = none, monoStart_ = none, deadline_ = none;
+    Ms lastMonotonic_ = none, lastProbe_ = none, monoStart_ = none, deadline_ = none, cutoffAt_ = none;
     Ms pendingExpires_ = none;
     std::vector<uint64_t> startSeen_, staleStops_;
     std::vector<Id> stopSeen_;

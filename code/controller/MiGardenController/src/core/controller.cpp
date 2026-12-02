@@ -97,6 +97,7 @@ Reason Controller::gate(Sample now, Drive d, bool ignoreRunning) const {
     if (!d.usable) return Reason::interlock;
     if (state_.applied.ref.empty()) return Reason::config_missing;
     if (!now.usable() || accounting(now)<state_.accountingFloor || accounting(now)==none) return Reason::time_unknown;
+    if (activeBlock(state_.applied,now.wall)) return Reason::block_window_active;
     if (journal_.queued()+privilegedRoom>backlogMax) return Reason::report_capacity;
     const auto oldest=accounting(now)-windowSeconds*second;
     if (state_.history.size()>=intervalMax && state_.history.front().end>oldest) return Reason::interval_capacity;
@@ -122,6 +123,7 @@ Event Controller::make(Ledger& l, Kind kind, Sample now, Source source, Reason r
     e.boot=bootId_; e.sequence=++l.sequence; e.kind=kind; e.source=source; e.reason=reason;
     if (now.usable()) { e.occurred=now.wall; e.quality=now.quality; }
     e.config=l.applied.ref;
+    if (reason==Reason::block_window_active && now.usable()) e.blockId=activeBlock(l.applied,now.wall);
     return e;
 }
 Event Controller::fromSession(Ledger& l, Kind kind, Sample now, const Session& s) {
@@ -211,11 +213,15 @@ void Controller::finish(Ledger& l, std::vector<Event>& out, Sample now, Drive dr
         }
         e.reason=why;
         e.outcome=why==Reason::deadline ? Outcome::completed :
-            (why==Reason::stopped || why==Reason::remote_stop ? Outcome::stopped : Outcome::fault);
+            (why==Reason::stopped || why==Reason::remote_stop || why==Reason::block_window_active ?
+             Outcome::stopped : Outcome::fault);
         l.session={};
     }
+    if (why==Reason::block_window_active)
+        e.blockId=drive.offReason==why && cutoffBlock_ && drive.offAt>=cutoffAt_ ?
+            cutoffBlock_ : activeBlock(l.applied,now.wall);
     out.push_back(e);
-    running_=false; monoStart_=deadline_=none;
+    running_=false; monoStart_=deadline_=cutoffAt_=none; cutoffBlock_=0;
 }
 
 bool Controller::settleReboot(Ledger& next,std::vector<Event>& events,Sample now,
@@ -256,7 +262,9 @@ void Controller::handleStop(Sample now, Source source, const Id& request, bool s
         possible_=true;next.unknown=true;next.recoveryCause=RecoveryCause::other;
     }
     if (!stale) {
-        finish(next,events,now,after,after.offReason==Reason::deadline ? Reason::deadline : why);
+        const auto terminal=after.offReason==Reason::deadline || after.offReason==Reason::block_window_active ?
+            after.offReason : why;
+        finish(next,events,now,after,terminal);
         if (next.pending.receivedSequence) {
             if (journal_.queued()+events.size()+1<backlogMax) cancelPending(next,events,now,why);
             else { next.pending={}; offeredSequence_=0; pendingExpires_=none; ++gaps_; }
@@ -319,7 +327,8 @@ void Controller::apply(const Exchange& x, Sample now) {
     else if (c.ref==state_.applied.ref) {
         if (c==state_.applied) return;
         why=Reason::config_conflict;
-    } else if (has(state_.configRefs,idFingerprint(c.ref.view()))) why=Reason::stale_config;
+    } else if (!c.scheduleControls && !state_.applied.blocks.empty()) why=Reason::schedule_downgrade;
+    else if (has(state_.configRefs,idFingerprint(c.ref.view()))) why=Reason::stale_config;
     else if (state_.configRefs.size()==configHistoryMax) why=Reason::config_capacity;
     Ledger d=state_; std::vector<Event> reports;
     if (why!=Reason::none) {
@@ -332,6 +341,7 @@ void Controller::apply(const Exchange& x, Sample now) {
     d.applied=c;
     d.configRefs.push_back(idFingerprint(c.ref.view()));
     reports.push_back(make(d,Kind::config_applied,now));
+    reports.back().scheduleConfig=c.scheduleControls;
     if (now.usable()) {
         const auto slot=slotOf(now.wall);
         if (slot>d.scheduleFloor && due(c.schedule,slot)) {
@@ -456,19 +466,31 @@ void Controller::start(Source source, Id request, int32_t duration, Ms at, const
     if (why==Reason::none && at!=none && (slotOf(f.wall)!=at || f.wall-at>=dispatchBound)) why=Reason::missed_boundary;
     Ms latest=t.mono+dispatchBound;
     if (i && why==Reason::none) latest=std::min({latest,f.mono+i->expires-f.wall,handoffDeadline});
+    const auto boundary=why==Reason::none ? nextBlockStart(state_.applied,f.wall) : BlockStart{};
+    const Ms cutoff=boundary.id ? f.mono+(boundary.wall-f.wall) : none;
+    if (cutoff!=none) latest=std::min(latest,cutoff);
     Drive driven;
-    if (why==Reason::none && !output_.open(length,latest,d0.stops,driven))
-        why=Reason::interlock;
+    auto decidedAt=f;
+    if (why==Reason::none && !output_.open(length,latest,d0.stops,driven,cutoff)) {
+        decidedAt=clock_.now();
+        const auto stopped=output_.read();
+        why=stopped.stops!=d0.stops || stopped.stopHeld ? Reason::stopped :
+            (decidedAt.usable() && activeBlock(state_.applied,decidedAt.wall) ?
+             Reason::block_window_active : Reason::interlock);
+    }
     Ledger confirmed=state_; reports.clear();
     if (why!=Reason::none) {
         confirmed.session={};
-        disposition(confirmed,reports,f,why);
+        disposition(confirmed,reports,decidedAt,why);
         save(std::move(confirmed),reports,true);
         return;
     }
 
     const auto actual=clock_.now();
     monoStart_=driven.onAt; deadline_=monoStart_+length; running_=true;
+    if (cutoff!=none && cutoff<deadline_) {
+        deadline_=cutoff; cutoffAt_=cutoff; cutoffBlock_=boundary.id;
+    }
     confirmed.session.phase=Session::Phase::running;
     confirmed.session.accountedAt=stamp+(monoStart_-t.mono);
     confirmed.accountingFloor=confirmed.session.accountedAt;
@@ -529,11 +551,22 @@ void Controller::tick(bool localStart, bool busyEdge, const Exchange* x, const s
         handleStop(clock_.now(),Source::remote,s.request,stale);
         if (!stale) priority=Reason::remote_stop;
     }
+    now=clock_.now();
     if (!observe(now)) return;
+    const Sample old=prior_;
+    prior_=now;
+    const bool usable=old.usable() && now.usable();
+    const bool discontinuity=usable && (now.mono-old.mono>dispatchBound ||
+        absMs((now.wall-old.wall)-(now.mono-old.mono))>750);
+    const auto block=now.usable() ? activeBlock(state_.applied,now.wall) : 0;
+    const auto blockClock=state_.applied.blocks.empty() ? Reason::none :
+        (!now.usable() ? Reason::time_unknown : (discontinuity ? Reason::clock_jump : Reason::none));
     d=output_.read();
-    if (running_ && (!d.on || now.mono>=deadline_ || !d.usable)) {
+    if (running_ && (!d.on || now.mono>=deadline_ || !d.usable || block || blockClock!=Reason::none)) {
         const auto why=!d.usable ? Reason::unsafe_output :
-            (d.offReason!=Reason::none ? d.offReason : (now.mono>=deadline_ ? Reason::deadline : Reason::unsafe_output));
+            (d.offReason!=Reason::none ? d.offReason :
+             (now.mono>=deadline_ ? (cutoffBlock_ ? Reason::block_window_active : Reason::deadline) :
+              (block ? Reason::block_window_active : blockClock)));
         Ledger next=state_; std::vector<Event> reports;
         finish(next,reports,now,output_.close(why),why);
         save(std::move(next),reports,true);
@@ -558,29 +591,34 @@ void Controller::tick(bool localStart, bool busyEdge, const Exchange* x, const s
     }
     flushStopReceipts(); // including space freed by ACK after immediate CLOSE
     if (state_.pending.receivedSequence && !broken_) {
-        const auto why=remote(state_.pending.intent,clock_.now());
-        if (why!=Reason::none || busyAtArrival) {
+        const auto pendingNow=clock_.now();
+        auto why=remote(state_.pending.intent,pendingNow);
+        if (pendingNow.usable() && activeBlock(state_.applied,pendingNow.wall)) why=Reason::block_window_active;
+        else if (why==Reason::none && blockClock!=Reason::none) why=blockClock;
+        else if (why==Reason::none && busyAtArrival) why=Reason::busy;
+        if (why!=Reason::none) {
             Ledger next=state_; std::vector<Event> reports;
-            cancelPending(next,reports,now,busyAtArrival ? Reason::busy : why);
+            cancelPending(next,reports,pendingNow,why);
             save(std::move(next),reports);
         }
     }
     if (x) apply(*x,clock_.now());
 
-    const Sample old=prior_;
-    prior_=now;
-    const bool usable=old.usable() && now.usable();
-    const bool discontinuity=usable && (now.mono-old.mono>dispatchBound ||
-        absMs((now.wall-old.wall)-(now.mono-old.mono))>750);
     if (discontinuity) noteDiscontinuity(old,now);
     const auto slot=slotOf(now.wall);
     const bool crossed=usable && !discontinuity && slot>slotOf(old.wall) && now.wall-slot<dispatchBound;
-    if (priority==Reason::none && busyAtArrival) priority=Reason::busy;
-    if (localStart) local(now,priority);
-    scheduled(now,crossed,priority);
+    const auto priorityAt=[&](Sample when) {
+        if (priority!=Reason::none) return priority;
+        if (d.stopHeld) return Reason::stop_held;
+        if (when.usable() && activeBlock(state_.applied,when.wall)) return Reason::block_window_active;
+        if (blockClock!=Reason::none) return blockClock;
+        return busyAtArrival ? Reason::busy : Reason::none;
+    };
+    if (localStart) local(now,priorityAt(now));
+    scheduled(now,crossed,priorityAt(now));
     if (x) {
-        for (const auto& g : x->grants) grant(g,clock_.now(),priority);
-        for (const auto& c : x->candidates) candidate(c,clock_.now(),priority);
+        for (const auto& g : x->grants) { const auto t=clock_.now(); grant(g,t,priorityAt(t)); }
+        for (const auto& c : x->candidates) { const auto t=clock_.now(); candidate(c,t,priorityAt(t)); }
     }
 }
 
@@ -588,6 +626,8 @@ Snapshot Controller::snapshot() {
     Snapshot s;
     const auto d=output_.read();
     s.time=clock_.now(); s.epoch=epoch_; s.applied=state_.applied.ref; s.on=d.on;
+    s.scheduleControls=state_.applied.scheduleControls;
+    if (s.time.usable()) s.blockId=activeBlock(state_.applied,s.time.wall);
     if (d.on && running_ && state_.session.phase==Session::Phase::running) {
         s.active=state_.session;
         s.elapsedSeconds=uint32_t(std::max(Ms{0},s.time.mono-monoStart_)/second);
@@ -596,8 +636,8 @@ Snapshot Controller::snapshot() {
     s.ready=s.blocked==Reason::none;
     return s;
 }
-std::vector<Event> Controller::reports() {
-    auto e=journal_.pending(state_.pending.receivedSequence);
+std::vector<Event> Controller::reports(bool includeSchedule) {
+    auto e=journal_.pending(state_.pending.receivedSequence,includeSchedule);
     if (!journal_.healthy()) breakStorage();
     for (const auto& r: e) {
         if (r.sequence==state_.pending.receivedSequence) offeredSequence_=r.sequence;

@@ -1,5 +1,6 @@
 #include "wire.hpp"
 #include <ArduinoJson.h>
+#include <algorithm>
 
 namespace mg {
 namespace {
@@ -39,7 +40,49 @@ template<class T> bool integer(Var v,T& out) {
     out=v.as<T>();
     return true;
 }
-bool config(Obj o,Config& c) {
+bool weekdays(Var v,uint8_t& mask) {
+    const auto days=v.as<JsonArrayConst>();
+    if (days.isNull() || days.size()==0 || days.size()>7) return false;
+    for (Var day:days) {
+        int32_t n;
+        if (!integer(day,n) || n<1 || n>7 || (mask&(1U<<(n-1)))) return false;
+        mask|=uint8_t(1U<<(n-1));
+    }
+    return true;
+}
+bool utcMinute(Var v,Ms& at) {
+    std::string_view s;
+    if (!str(v,s) || !parseUtc(s,at) || at%minute) return false;
+    // parseUtc truncates beyond milliseconds for v1. Exact minutes do not.
+    for (size_t i=20;s[19]=='.' && i<s.size() && s[i]>='0' && s[i]<='9';++i)
+        if (s[i]!='0') return false;
+    return true;
+}
+bool controls(Obj o,Config& c) {
+    const auto blocks=o["blocks"].as<JsonArrayConst>();
+    const auto reservations=o["reservations"].as<JsonArrayConst>();
+    if (o.size()!=4 || !equal(o["version"],scheduleExtension) ||
+        !equal(o["timezone"],"Asia/Saigon") || blocks.isNull() || blocks.size()>blockMax ||
+        reservations.isNull() || reservations.size()) return false;
+    c.scheduleControls=true;
+    c.blocks.reserve(blocks.size());
+    for (Obj item:blocks) {
+        Block b;
+        if (!integer(item["block_id"],b.id)) return false;
+        if (equal(item["kind"],"once")) {
+            if (item.size()!=4 || !utcMinute(item["start_at"],b.start) || !utcMinute(item["end_at"],b.end)) return false;
+        } else if (equal(item["kind"],"weekly")) {
+            b.kind=BlockKind::weekly;
+            if (item.size()!=5 || !weekdays(item["days_of_week"],b.weekdays) ||
+                !hhmm(item["start_local_time"],b.localMinute) ||
+                !integer(item["duration_minutes"],b.durationMinutes)) return false;
+        } else return false;
+        c.blocks.push_back(b);
+    }
+    std::sort(c.blocks.begin(),c.blocks.end(),[](const Block& a,const Block& b){return a.id<b.id;});
+    return true;
+}
+bool config(Obj o,Config& c,bool negotiated) {
     if (!id(o["config_ref"],c.ref) || !match(o)) return false;
     const Obj p=o["policy"], s=o["schedule"], r=s["recurrence"];
     auto& pol=c.policy; auto& sc=c.schedule;
@@ -57,17 +100,12 @@ bool config(Obj o,Config& c) {
         if (!utc(r["anchor_at"],sc.at) || !integer(r["interval_minutes"],sc.intervalMinutes)) return false;
     } else if (equal(r["kind"],"weekly")) {
         sc.type=Recurrence::weekly;
-        const auto days=r["days_of_week"].as<JsonArrayConst>();
-        if (days.isNull() || days.size()==0 || days.size()>7 || !hhmm(r["at_local_time"],sc.localMinute)) return false;
-        for (Var d:days) {
-            int32_t n;
-            if (!integer(d,n) || n<1 || n>7 || (sc.weekdays & (1U<<(n-1)))) return false;
-            sc.weekdays|=uint8_t(1U<<(n-1));
-        }
+        if (!weekdays(r["days_of_week"],sc.weekdays) || !hhmm(r["at_local_time"],sc.localMinute)) return false;
     } else if (equal(r["kind"],"daily")) {
         if (!hhmm(r["at_local_time"],sc.localMinute)) return false;
     } else return false;
-    return valid(c);
+    const auto ext=o["schedule_controls"];
+    return (!ext.is<Var>() || (negotiated && controls(ext.as<Obj>(),c))) && valid(c);
 }
 bool intent(Obj o,Intent& i) {
     i.target=match(o);
@@ -99,6 +137,10 @@ void snapshot(JsonObject o,const Snapshot& s) {
     o["ready"]=s.ready;
     putText(o["blocked_reason"],label(s.blocked));
 }
+void block(JsonObject o,const Id& config,uint32_t id) {
+    o["config_ref"]=config.view();
+    o["block_id"]=id;
+}
 void event(JsonObject o,const Event& e) {
     o["event_id"]=eventId(e).view();
     o["boot_id"]=e.boot.view(); o["sequence"]=e.sequence;
@@ -110,6 +152,8 @@ void event(JsonObject o,const Event& e) {
     if (e.source!=Source::none) o["trigger_source"]=label(e.source);
     auto p=o["payload"].to<JsonObject>();
     if (e.reason!=Reason::none) p["reason"]=label(e.reason);
+    if (e.blockId) block(p["block"].to<JsonObject>(),e.config,e.blockId);
+    if (e.scheduleConfig) p["schedule_controls"]=scheduleExtension;
     switch (e.kind) {
         case Kind::session_started:
             putUtc(p["started_at"],e.started); p["duration_seconds"]=e.plannedSeconds; break;
@@ -166,6 +210,7 @@ WireError decodeExchange(std::string_view body,Exchange& result) {
     Exchange x;
     x.quietHealth=equal(root["extension"],"quiet-health-v1");
     const bool timing=utc(root["server_time"],x.serverTime);
+    x.scheduleControls=timing && equal(root["schedule_extension"],scheduleExtension);
     // A valid STOP can still close even when a different action or desired bundle
     // is malformed. Malformed OPEN data has no path into the arbiter.
     for (Var v:ss) { Stop item; if (stop(v.as<Obj>(),item)) x.stops.push_back(item); }
@@ -179,7 +224,7 @@ WireError decodeExchange(std::string_view body,Exchange& result) {
     for (Var v:ack) { EventId item; if (id(v,item)) x.acked.push_back(item); }
     if (!root["desired_config"].isNull()) {
         x.hasConfig=true;
-        x.invalidConfig=!config(root["desired_config"].as<Obj>(),x.config);
+        x.invalidConfig=!config(root["desired_config"].as<Obj>(),x.config,x.scheduleControls);
     }
     if (!root["retry_after_seconds"].isNull() &&
         (!integer(root["retry_after_seconds"],x.retryAfter) || x.retryAfter<0)) x.retryAfter=-1;
@@ -187,14 +232,18 @@ WireError decodeExchange(std::string_view body,Exchange& result) {
     return WireError::none;
 }
 
-bool encodeExchange(const Id& device,const BootId& boot,const Snapshot& s,const std::vector<Event>& reports,std::string& out,const Health* health) {
+bool encodeExchange(const Id& device,const BootId& boot,const Snapshot& s,const std::vector<Event>& reports,
+                    std::string& out,const Health* health,const char* scheduleBuild) {
     if (!visible(device.view()) || !visible(boot.view()) || reports.size()>batchMax) return false;
     JsonDocument doc;
     doc["protocol"]=protocol; doc["device_id"]=device.view(); doc["boot_id"]=boot.view();
     doc["control_epoch"]=s.epoch;
     snapshot(doc["snapshot"].to<JsonObject>(),s);
     auto a=doc["reports"].to<JsonArray>();
-    for (auto& e:reports) event(a.add<JsonObject>(),e);
+    for (auto& e:reports) {
+        if (!scheduleBuild && requiresSchedule(e)) return false;
+        event(a.add<JsonObject>(),e);
+    }
     if (health) {
         auto h=doc["health"].to<JsonObject>();
         h["build_id"]=health->build; h["boot_id"]=boot.view();
@@ -205,6 +254,15 @@ bool encodeExchange(const Id& device,const BootId& boot,const Snapshot& s,const 
         h["free_heap"]=health->freeHeap; h["minimum_heap"]=health->minimumHeap;
         h["wifi_phase"]=health->wifi; h["sync_status"]=health->sync;
         h["pending_reports"]=health->pending; h["evidence_gaps"]=health->gaps;
+    }
+    if (scheduleBuild) {
+        auto ext=doc["schedule_controls"].to<JsonObject>();
+        ext["version"]=scheduleExtension;
+        ext["build_id"]=scheduleBuild;
+        ext["applied"]=s.scheduleControls;
+        if (s.blockId) block(ext["active_block"].to<JsonObject>(),s.applied,s.blockId);
+        else ext["active_block"]=nullptr;
+        ext["active_reservation"]=nullptr;
     }
     const size_t n=measureJson(doc);
     if (doc.overflowed() || n>requestBytes) return false;

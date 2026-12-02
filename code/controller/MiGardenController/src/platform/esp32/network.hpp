@@ -44,7 +44,7 @@ private:
     std::atomic<unsigned> disconnectReason_{0};
 #endif
     bool inFlight_=false;
-    bool quietHealth_=false;
+    bool quietHealth_=false, scheduleControls_=false;
     uint32_t generation_=0;
     uint64_t lastSubmitted_=0;
     SyncPolicy policy_;

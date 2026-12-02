@@ -30,7 +30,9 @@ try {
     if($LASTEXITCODE){throw 'Legacy fixture compile failed'}
     & (Join-Path $out 'legacy_fixture.exe') $fixtures
     if($LASTEXITCODE){throw 'Legacy fixture generation failed'}
-    & $compilerPath @argsBase @includes -I $oldCore -DMG_RECOVERY_BASELINE=1 @oldSources (Join-Path $PSScriptRoot 'tests/recovery_tests.cpp') -o (Join-Path $out 'baseline_recovery.exe')
+    $baselineTest=Join-Path $legacy 'code/controller/tests/recovery_tests.cpp'
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'tests/recovery_tests.cpp') -Destination $baselineTest
+    & $compilerPath @argsBase @includes -I $oldCore -DMG_RECOVERY_BASELINE=1 @oldSources $baselineTest -o (Join-Path $out 'baseline_recovery.exe')
     if($LASTEXITCODE){throw 'Baseline oracle compile failed'}
     & (Join-Path $out 'baseline_recovery.exe') 2>&1 | Tee-Object -FilePath (Join-Path $out 'expected-baseline-failure.log')
     if($LASTEXITCODE -ne 1){throw 'Expected missing recovery behavior did not FAIL on 57b'}

@@ -3,8 +3,31 @@
 #include <cstdio>
 
 namespace mg {
+namespace {
+constexpr Ms week = 7 * day;
+Ms weekTime(Ms wall) {
+    const Ms local=wall+7*60*minute;
+    return ((local/day+3)*day+local%day)%week; // 1970-01-01 was Thursday
+}
+bool blocksValid(const Config& c) {
+    if ((!c.scheduleControls && !c.blocks.empty()) || c.blocks.size()>blockMax) return false;
+    uint32_t previous=0;
+    for (const auto& b:c.blocks) {
+        if (b.id<=previous) return false; // canonical order also rejects duplicates
+        previous=b.id;
+        if (b.kind==BlockKind::once) {
+            if (b.start<minUtc || b.end>maxUtc || b.start>=b.end ||
+                b.start%minute || b.end%minute || b.weekdays || b.localMinute || b.durationMinutes) return false;
+        } else if (b.kind==BlockKind::weekly) {
+            if (b.start!=none || b.end!=none || !b.weekdays || b.weekdays>=128 ||
+                b.localMinute>=1440 || !b.durationMinutes || b.durationMinutes>week/minute) return false;
+        } else return false;
+    }
+    return true;
+}
+}
 bool valid(const Config& c) {
-    if (!visible(c.ref.view())) return false;
+    if (!visible(c.ref.view()) || !blocksValid(c)) return false;
     const auto& p = c.policy;
     const auto& s = c.schedule;
     if (!durationValid(p.manual) || !durationValid(p.session) || !durationValid(p.cumulative) ||
@@ -25,6 +48,37 @@ bool valid(const Config& c) {
             return atMinute && s.intervalMinutes > 0 && s.localMinute == 0 && s.weekdays == 0;
     }
     return false;
+}
+uint32_t activeBlock(const Config& c, Ms wall) {
+    if (wall<minUtc || wall>maxUtc) return 0;
+    const Ms inWeek=weekTime(wall);
+    for (const auto& b:c.blocks) {
+        if (b.kind==BlockKind::once) {
+            if (b.start<=wall && wall<b.end) return b.id;
+        } else {
+            for (int d=0;d<7;++d) if (b.weekdays&(1U<<d)) {
+                const Ms elapsed=(inWeek+week-d*day-b.localMinute*minute)%week;
+                if (elapsed<b.durationMinutes*minute) return b.id;
+            }
+        }
+    }
+    return 0;
+}
+BlockStart nextBlockStart(const Config& c, Ms wall) {
+    BlockStart first;
+    const auto offer=[&](Ms at,uint32_t id) {
+        if (at>wall && at<=maxUtc && (first.wall==none || at<first.wall)) first={at,id};
+    };
+    if (wall<minUtc || wall>maxUtc) return first;
+    const Ms inWeek=weekTime(wall);
+    for (const auto& b:c.blocks) {
+        if (b.kind==BlockKind::once) offer(b.start,b.id);
+        else for (int d=0;d<7;++d) if (b.weekdays&(1U<<d)) {
+            const Ms elapsed=(inWeek+week-d*day-b.localMinute*minute)%week;
+            offer(wall+week-elapsed,b.id);
+        }
+    }
+    return first;
 }
 Ms slotOf(Ms wall) { return wall < 0 ? none : wall / minute * minute; }
 bool due(const Schedule& s, Ms slot) {
@@ -86,7 +140,7 @@ const char* label(Reason x) {
         "CONTEXT_CHANGED","STALE_BOOT","STALE_EPOCH","INVALID_DURATION","EXPIRED","INVALID_TTL","NO_CANDIDATE",
         "INTENT_CONFLICT","ROLLING_LIMIT","INTERVAL_CAPACITY","REPORT_CAPACITY","STORAGE_FAULT","OUTCOME_UNKNOWN",
         "OUTPUT_FAULT","REBOOT_INTERRUPTED","INTERLOCK","MISSED_BOUNDARY","DEADLINE","REMOTE_CAPACITY",
-        "MAINTENANCE","UNSAFE_OUTPUT","REBOOT_INTERRUPTED_RECOVERED"};
+        "MAINTENANCE","UNSAFE_OUTPUT","REBOOT_INTERRUPTED_RECOVERED","BLOCK_WINDOW_ACTIVE","SCHEDULE_DOWNGRADE"};
     return v[unsigned(x)];
 }
 const char* label(Outcome x) {

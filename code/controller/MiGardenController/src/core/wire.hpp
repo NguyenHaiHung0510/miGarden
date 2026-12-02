@@ -13,6 +13,7 @@ struct Health {
     const char* wifi="READY";
     const char* sync="UNKNOWN";
 };
-bool encodeExchange(const Id& device, const BootId&, const Snapshot&, const std::vector<Event>&, std::string&, const Health* health=nullptr);
+bool encodeExchange(const Id& device, const BootId&, const Snapshot&, const std::vector<Event>&,
+                    std::string&, const Health* health=nullptr, const char* scheduleBuild=nullptr);
 std::string encodeSnapshot(const Snapshot&);
 }

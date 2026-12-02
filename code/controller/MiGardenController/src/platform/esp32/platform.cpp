@@ -236,7 +236,7 @@ void Output::service() {
     if (low) released=none;
     else { if (released==none) released=now; if (now-released>=debounce) startArmed_=true; }
 #endif
-    if (drive_.on && now>=deadline_) closeLocked(Reason::deadline,now);
+    if (drive_.on && now>=deadline_) closeLocked(deadlineReason_,now);
     else if (drive_.on && (beat_==none || now-beat_>controlLease)) {
         closeLocked(Reason::storage_fault,now);
     }
@@ -258,7 +258,7 @@ Drive Output::read() {
     portEXIT_CRITICAL(&lock_);
     return state;
 }
-bool Output::open(Ms duration,Ms until,uint32_t stops,Drive& actual) {
+bool Output::open(Ms duration,Ms until,uint32_t stops,Drive& actual,Ms blockDeadline) {
     portENTER_CRITICAL(&lock_);
     const auto now=monoNow();
 #ifndef MG_LAB
@@ -266,9 +266,13 @@ bool Output::open(Ms duration,Ms until,uint32_t stops,Drive& actual) {
 #endif
     const bool allowed=duration>0 && duration<=windowSeconds*second && !drive_.on &&
         enabled_ && drive_.usable && timingOkay_ && !drive_.stopHeld && stops==drive_.stops &&
-        now<until && beat_!=none && now-beat_<=controlLease;
+        now<until && (blockDeadline==none || now<blockDeadline) && beat_!=none && now-beat_<=controlLease;
     if (allowed) {
         deadline_=now+duration;
+        deadlineReason_=Reason::deadline;
+        if (blockDeadline!=none && blockDeadline<deadline_) {
+            deadline_=blockDeadline; deadlineReason_=Reason::block_window_active;
+        }
         drive_.on=true; drive_.onAt=now; drive_.offAt=none; drive_.offReason=Reason::none;
         writePin(true);
         actual=drive_;

@@ -125,6 +125,15 @@ Bytes encodeState(const Ledger& d) {
         w.u(0x52,1);w.u(1,1);w.u(uint8_t(d.recoveryCause),1);
         w.time(d.recoveryDebt);w.time(d.recoveryDebtAt);
     }
+    if (d.applied.scheduleControls) {
+        w.u(0x54,1); w.u(1,1);
+        w.u(d.applied.blocks.size(),1);
+        for (const auto& b:d.applied.blocks) {
+            w.u(b.id,4); w.u(uint8_t(b.kind),1);
+            if (b.kind==BlockKind::once) { w.time(b.start); w.time(b.end); }
+            else { w.u(b.localMinute,2); w.u(b.durationMinutes,2); w.u(b.weekdays,1); }
+        }
+    }
     return std::move(w.b);
 }
 bool decodeState(const uint8_t* data, size_t bytes, Ledger& d) {
@@ -132,7 +141,8 @@ bool decodeState(const uint8_t* data, size_t bytes, Ledger& d) {
     if (r.u(1)!=1) return false;
     d.sequence=r.u(8); d.scheduleFloor=r.time(); d.accountingFloor=r.time(); d.unknown=r.boolean();
     readConfig(r,d.applied);
-    if (!d.applied.ref.empty() && !valid(d.applied)) return false;
+    d.applied.scheduleControls=false;
+    d.applied.blocks.clear();
     auto& s = d.session;
     s.phase=r.en(Session::Phase::unresolved); r.text(s.id); r.text(s.request); r.text(s.config);
     s.source=r.en(Source::remote); s.duration=int32_t(r.u(4)); s.occurrence=r.time();
@@ -184,8 +194,9 @@ bool decodeState(const uint8_t* data, size_t bytes, Ledger& d) {
         }
     }
     d.recoveryCause=RecoveryCause::unspecified;d.recoveryDebt=0;d.recoveryDebtAt=none;
-    if(r.left()) {
-        if(r.u(1)!=0x52||r.u(1)!=1)return false;
+    if(r.left()&&*r.p==0x52) {
+        r.u(1);
+        if(r.u(1)!=1)return false;
         d.recoveryCause=r.en(RecoveryCause::other);
         d.recoveryDebt=r.time();d.recoveryDebtAt=r.time();
         if(d.recoveryDebt<0||d.recoveryDebt>windowSeconds*second||
@@ -193,7 +204,22 @@ bool decodeState(const uint8_t* data, size_t bytes, Ledger& d) {
         if((d.recoveryCause==RecoveryCause::reboot_running||d.recoveryCause==RecoveryCause::reboot_armed)&&
            (!d.unknown||s.phase!=Session::Phase::unresolved))return false;
     }
-    return r.okay && !r.left();
+    if (r.left() && *r.p==0x54) {
+        r.u(1);
+        if (r.u(1)!=1 || d.applied.ref.empty()) return false;
+        d.applied.scheduleControls=true;
+        const auto count=r.u(1);
+        if (!r.okay || count>blockMax) return false;
+        d.applied.blocks.reserve(count);
+        for (size_t n=0;n<count;++n) {
+            Block b;
+            b.id=uint32_t(r.u(4)); b.kind=r.en(BlockKind::weekly);
+            if (b.kind==BlockKind::once) { b.start=r.time(); b.end=r.time(); }
+            else { b.localMinute=uint16_t(r.u(2)); b.durationMinutes=uint16_t(r.u(2)); b.weekdays=uint8_t(r.u(1)); }
+            d.applied.blocks.push_back(b);
+        }
+    }
+    return r.okay && !r.left() && (d.applied.ref.empty() || valid(d.applied));
 }
 Bytes encodeEvent(const Event& e) {
     Writer w;
@@ -201,15 +227,25 @@ Bytes encodeEvent(const Event& e) {
     w.u(uint8_t(e.quality),1); w.text(e.config.view()); w.text(e.request.view()); w.text(e.session.view());
     w.u(uint8_t(e.source),1); w.u(uint8_t(e.reason),1); w.u(uint8_t(e.outcome),1);
     w.time(e.started); w.time(e.ended); w.time(e.occurrence); w.u(e.plannedSeconds,4); w.time(e.outputMs);
+    if (requiresSchedule(e)) {
+        w.u(0x54,1); w.u(e.blockId,4); w.u(e.scheduleConfig,1);
+    }
     return std::move(w.b);
 }
 bool decodeEvent(const uint8_t* data, size_t bytes, Event& e, bool deferred) {
     Reader r(data,bytes);
     r.text(e.boot); e.sequence=r.u(8); e.kind=r.en(Kind::occurrence_decided); e.occurred=r.time();
     e.quality=r.en(Quality::holdover); r.text(e.config); r.text(e.request); r.text(e.session);
-    e.source=r.en(Source::remote); e.reason=r.en(Reason::reboot_interrupted_recovered); e.outcome=r.en(Outcome::rejected);
+    e.source=r.en(Source::remote); e.reason=r.en(Reason::schedule_downgrade); e.outcome=r.en(Outcome::rejected);
     e.started=r.time(); e.ended=r.time(); e.occurrence=r.time(); e.plannedSeconds=int32_t(r.u(4)); e.outputMs=r.time();
-    return r.okay && !r.left() && (e.sequence || deferred) && e.sequence <= uint64_t(INT64_MAX) &&
+    if (r.left()) {
+        if (r.u(1)!=0x54) return false;
+        e.blockId=uint32_t(r.u(4)); e.scheduleConfig=r.boolean();
+        if (!requiresSchedule(e) || deferred || e.config.empty() ||
+            (e.scheduleConfig && e.kind!=Kind::config_applied)) return false;
+    }
+    return r.okay && !r.left() && (e.reason==Reason::block_window_active)==bool(e.blockId) &&
+        (e.sequence || deferred) && e.sequence <= uint64_t(INT64_MAX) &&
         !e.boot.empty() && ((e.occurred == none) == (e.quality == Quality::unknown));
 }
 Bytes frame(const Bytes& state, const std::vector<Bytes>& reports, const std::vector<uint64_t>& acks) {
@@ -269,7 +305,7 @@ bool Journal::indexFrame(const Bytes& b, uint32_t at, Ledger* restored) {
         if (!len || len>r.left() || !decodeEvent(r.p,len,e) || e.sequence>sequence_ ||
             (!index_.empty() && e.sequence<=index_.back().sequence) || index_.size()>=backlogMax)
             return false;
-        index_.push_back({e.sequence,at+uint32_t(r.p-b.data()),checksum(r.p,len),uint16_t(len)});
+        index_.push_back({e.sequence,at+uint32_t(r.p-b.data()),checksum(r.p,len),uint16_t(len),requiresSchedule(e)});
         // A stale-target audit has the processing boot, not the target boot.
         // It is never proof that a real STOP for this boot already ran.
         if(e.kind==Kind::stop_processed && e.source==Source::remote && e.reason!=Reason::stale_boot)
@@ -373,7 +409,7 @@ bool Journal::readEvent(const Index& i, Event& e) {
         decodeEvent(b.data(),b.size(),e) && e.sequence==i.sequence;
 }
 
-std::vector<Event> Journal::pending(uint64_t priority) {
+std::vector<Event> Journal::pending(uint64_t priority,bool includeSchedule) {
     std::vector<Event> out;
     if (!okay_) return out;
     out.reserve(std::min(batchMax,index_.size()));
@@ -383,13 +419,22 @@ std::vector<Event> Journal::pending(uint64_t priority) {
         out.push_back(e);
         return true;
     };
-    // Keep chronology whenever possible. If candidate receipt is outside this
-    // batch, send it as the last entry rather than delaying grant by 32 polls.
-    const auto first=std::min(batchMax,index_.size());
-    auto tail=std::find_if(index_.begin()+first,index_.end(),[&](const Index& i){return i.sequence==priority;});
-    const size_t count=tail==index_.end() ? first : first-1;
-    for (size_t i=0; i<count; ++i) if (!add(index_[i])) return out;
-    if (tail!=index_.end()) add(*tail);
+    // With a legacy server, leave extended events pending under their
+    // original IDs while ordinary reports and STOP receipts can still pass.
+    const Index* urgent=nullptr;
+    for (const auto& i:index_) {
+        if (i.schedule && !includeSchedule) continue;
+        if (out.size()<batchMax) {
+            if (!add(i)) return out;
+        } else if (i.sequence==priority) {
+            urgent=&i;
+            break;
+        } else if (!priority || i.sequence>priority) break;
+    }
+    if (urgent) {
+        out.pop_back();
+        add(*urgent);
+    }
     return out;
 }
 bool Journal::hasStopReceipt(const BootId& boot, const Id& request) {

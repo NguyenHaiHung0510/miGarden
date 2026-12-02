@@ -47,20 +47,24 @@ struct Actuator : OutputPort {
     Clock& clock;
     Drive d;
     Ms deadline=none;
+    Reason deadlineReason=Reason::deadline;
     unsigned opens=0, closes=0;
     bool exactDeadline=true;
     std::function<void()> beforeOpen;
     void poll() {
         if (d.on && clock.s.mono>=deadline) {
-            d.on=false; d.offAt=exactDeadline?deadline:clock.s.mono; d.offReason=Reason::deadline; ++closes;
+            d.on=false; d.offAt=exactDeadline?deadline:clock.s.mono; d.offReason=deadlineReason; ++closes;
         }
     }
     Drive read() override { poll(); return d; }
-    bool open(Ms duration,Ms latest,uint32_t stops,Drive& actual) override {
+    bool open(Ms duration,Ms latest,uint32_t stops,Drive& actual,Ms cutoff) override {
         if (beforeOpen) beforeOpen();
-        if (!d.usable || d.stopHeld || d.on || d.stops!=stops || clock.s.mono>=latest) return false;
+        if (!d.usable || d.stopHeld || d.on || d.stops!=stops || clock.s.mono>=latest ||
+            (cutoff!=none && clock.s.mono>=cutoff)) return false;
         d.on=true; d.onAt=clock.s.mono; d.offAt=none; d.offReason=Reason::none;
-        deadline=d.onAt+duration; actual=d; ++opens; return true;
+        deadline=d.onAt+duration; deadlineReason=Reason::deadline;
+        if (cutoff!=none && cutoff<deadline) { deadline=cutoff; deadlineReason=Reason::block_window_active; }
+        actual=d; ++opens; return true;
     }
     Drive close(Reason why) override {
         poll();
@@ -105,8 +109,8 @@ struct Fixture {
         Config v; v.ref=id(ref); v.policy=p; v.schedule.duration=std::min(p.session,900); return v;
     }
     void apply(const Config& v) { Exchange x; x.hasConfig=true; x.config=v; exchange(x); }
-    std::vector<Event> offer() {
-        auto e=c->reports(); sent.clear();
+    std::vector<Event> offer(bool includeSchedule=true) {
+        auto e=c->reports(includeSchedule); sent.clear();
         for (auto& r:e) sent.push_back(eventId(r));
         return e;
     }

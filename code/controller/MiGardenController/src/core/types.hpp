@@ -16,11 +16,13 @@ inline constexpr int ttlSeconds = 45;
 inline constexpr size_t backlogMax = 512, batchMax = 16, remoteBatchMax = 16;
 inline constexpr size_t intervalMax = 768, configHistoryMax = 256;
 inline constexpr size_t deferredStopMax = 16;
+inline constexpr size_t blockMax = 16;
 inline constexpr size_t idMax = 128;
 inline constexpr char protocol[] = "migarden.zone-a.v1";
 inline constexpr char zone[] = "zone-a";
 inline constexpr char binding[] = "zone-a-v1";
 inline constexpr char exchangePath[] = "/api/migarden/device/exchange";
+inline constexpr char scheduleExtension[] = "schedule-controls-v1";
 
 template<size_t N> struct Text {
     char data[N + 1]{};
@@ -57,7 +59,7 @@ enum class Reason : uint8_t {
     stale_boot, stale_epoch, invalid_duration, expired, invalid_ttl, no_candidate, intent_conflict,
     rolling_limit, interval_capacity, report_capacity, storage_fault, outcome_unknown, output_fault,
     reboot_interrupted, interlock, missed_boundary, deadline, remote_capacity, maintenance, unsafe_output,
-    reboot_interrupted_recovered
+    reboot_interrupted_recovered, block_window_active, schedule_downgrade
 };
 enum class Outcome : uint8_t {
     none, completed, stopped, fault, unknown, close_requested, already_off, unconfirmed,
@@ -92,11 +94,28 @@ struct Schedule {
             at == r.at && intervalMinutes == r.intervalMinutes;
     }
 };
+enum class BlockKind : uint8_t { once, weekly };
+struct Block {
+    uint32_t id = 0;
+    BlockKind kind = BlockKind::once;
+    Ms start = none, end = none;
+    uint16_t localMinute = 0, durationMinutes = 0;
+    uint8_t weekdays = 0;
+    bool operator==(const Block& r) const {
+        return id==r.id && kind==r.kind && start==r.start && end==r.end &&
+            localMinute==r.localMinute && durationMinutes==r.durationMinutes && weekdays==r.weekdays;
+    }
+};
 struct Config {
     Id ref;
     Policy policy;
     Schedule schedule;
-    bool operator==(const Config& r) const { return ref == r.ref && policy == r.policy && schedule == r.schedule; }
+    bool scheduleControls = false;
+    std::vector<Block> blocks;
+    bool operator==(const Config& r) const {
+        return ref==r.ref && policy==r.policy && schedule==r.schedule &&
+            scheduleControls==r.scheduleControls && blocks==r.blocks;
+    }
 };
 struct Intent {
     Id request, config;
@@ -139,7 +158,10 @@ struct Event {
     Ms started = none, ended = none, occurrence = none;
     int32_t plannedSeconds = 0;
     Ms outputMs = none;
+    uint32_t blockId = 0; // current policy and session share config_ref until OFF
+    bool scheduleConfig = false;
 };
+inline bool requiresSchedule(const Event& e) { return e.blockId || e.scheduleConfig; }
 struct Pending {
     Intent intent;
     uint64_t receivedSequence = 0;
@@ -170,10 +192,12 @@ struct Snapshot {
     Reason blocked = Reason::none;
     Session active;
     uint32_t elapsedSeconds = 0;
+    bool scheduleControls = false;
+    uint32_t blockId = 0;
 };
 struct Exchange {
     bool hasConfig = false, invalidConfig = false;
-    bool quietHealth = false, waiting = false;
+    bool quietHealth = false, waiting = false, scheduleControls = false;
     Config config;
     Ms serverTime = none; // transport provenance only; never sets controller clock
     std::vector<Intent> candidates;
@@ -185,6 +209,9 @@ struct Exchange {
 inline bool durationValid(int32_t s) { return s > 0 && s % 15 == 0; }
 bool valid(const Config&);
 bool due(const Schedule&, Ms slot);
+uint32_t activeBlock(const Config&, Ms wall);
+struct BlockStart { Ms wall = none; uint32_t id = 0; };
+BlockStart nextBlockStart(const Config&, Ms wall);
 Ms slotOf(Ms wall);
 Ms rollingUsage(const std::vector<Range>&, Ms end);
 Ms rollingPeak(const std::vector<Range>&, Range proposed);
