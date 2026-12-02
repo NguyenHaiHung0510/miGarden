@@ -22,7 +22,8 @@ Reason collisionReason(Reason why, bool crossed) {
 Reason BlockFence::check(Sample now) const {
     if (!anchor.usable()) return Reason::none;
     if (!now.usable() || now.mono<anchor.mono) return Reason::time_unknown;
-    if (absMs((now.wall-anchor.wall)-(now.mono-anchor.mono))>civilTolerance) return Reason::clock_jump;
+    if (absMs((now.wall-anchor.wall)-(now.mono-anchor.mono))>civilTolerance ||
+        (previousEnd!=none && now.wall<previousEnd)) return Reason::clock_jump;
     return wall!=none && now.wall>=wall ? Reason::block_window_active : Reason::none;
 }
 
@@ -284,8 +285,10 @@ void Controller::handleStop(Sample now, Source source, const Id& request, bool s
         possible_=true;next.unknown=true;next.recoveryCause=RecoveryCause::other;
     }
     if (!stale) {
-        const auto terminal=after.offReason==Reason::deadline || after.offReason==Reason::block_window_active ?
-            after.offReason : why;
+        const bool clockClosed=runningFence_.anchor.usable() &&
+            (after.offReason==Reason::clock_jump || after.offReason==Reason::time_unknown);
+        const auto terminal=after.offReason==Reason::deadline || after.offReason==Reason::block_window_active ||
+            clockClosed ? after.offReason : why;
         finish(next,events,now,after,terminal,terminal==Reason::block_window_active ? cutoffBlock_ : 0);
         if (next.pending.receivedSequence) {
             if (journal_.queued()+events.size()+1<backlogMax) cancelPending(next,events,now,why);
@@ -581,7 +584,9 @@ void Controller::start(Source source, Id request, int32_t duration, Ms at, const
     Ms latest=t.mono+dispatchBound;
     if (i && why==Reason::none) latest=std::min({latest,f.mono+i->expires-f.wall,handoffDeadline});
     const auto boundary=why==Reason::none ? nextBlockStart(state_.applied,f.wall) : BlockStart{};
-    const BlockFence fence{state_.applied.blocks.empty() ? Sample{} : f,boundary.wall};
+    const bool watchClock=!state_.applied.blocks.empty() && why==Reason::none;
+    const BlockFence fence{watchClock ? f : Sample{},boundary.wall,
+                           watchClock ? previousBlockEnd(state_.applied,f.wall) : none};
     const Ms cutoff=fence.deadline();
     if (cutoff!=none) latest=std::min(latest,cutoff);
     Drive driven;

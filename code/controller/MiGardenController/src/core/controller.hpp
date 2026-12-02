@@ -15,7 +15,8 @@ struct Drive {
 };
 struct BlockFence {
     Sample anchor;
-    Ms wall = none;
+    Ms wall = none; // first block start after the anchor
+    Ms previousEnd = none; // last block end at or before the anchor
     Ms deadline() const { return wall==none ? none : anchor.mono+(wall-anchor.wall); }
     Reason check(Sample) const;
 };

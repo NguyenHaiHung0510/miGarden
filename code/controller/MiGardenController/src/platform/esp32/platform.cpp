@@ -59,6 +59,7 @@ namespace mg::esp {
 namespace {
 std::atomic<uint32_t> lastSync{0};
 std::atomic<bool> online{false};
+std::atomic<Output*> clockOutput{nullptr};
 constexpr gpio_num_t startPin=GPIO_NUM_33, stopPin=GPIO_NUM_32, valvePin=GPIO_NUM_27;
 constexpr Ms debounce=35, controlLease=2*second;
 constexpr char mountAt[]="/mg";
@@ -155,6 +156,30 @@ ProvisionStatus readProfile(nvs_handle_t h,Provision& p) {
 }
 }
 Ms monoNow() { return esp_timer_get_time()/1000; }
+namespace {
+constexpr int64_t clockReadLimitUs=1000;
+
+int64_t wallMicros(const timeval& t) {
+    if (t.tv_sec<1704067200LL || t.tv_sec>4102444800LL || t.tv_usec<0 || t.tv_usec>=1000000)
+        return none; // same civil range as the RTC/TLS preflight
+    return int64_t(t.tv_sec)*1000000+t.tv_usec;
+}
+struct ClockReading {
+    int64_t fromUs=none, throughUs=none, wallUs=none;
+    bool freshAt(int64_t nowUs) const {
+        return wallUs!=none && fromUs>=0 && throughUs>=fromUs && nowUs>=throughUs &&
+            nowUs-fromUs<clockReadLimitUs;
+    }
+};
+ClockReading readForOpen() {
+    if (!lastSync.load()) return {};
+    const auto from=esp_timer_get_time();
+    timeval t{};
+    const bool read=gettimeofday(&t,nullptr)==0;
+    const auto through=esp_timer_get_time();
+    return {from,through,read ? wallMicros(t) : none};
+}
+}
 void WallClock::synchronized(struct timeval*) { lastSync.store(uint32_t(monoNow()/second)+1); }
 void WallClock::connected(bool state) { online.store(state); }
 Sample WallClock::sample() {
@@ -162,10 +187,11 @@ Sample WallClock::sample() {
     const auto when=lastSync.load();
     if (!when) return {mono,none,Quality::unknown};
     timeval t;
-    if (gettimeofday(&t,nullptr)!=0 || t.tv_sec<1704067200LL || t.tv_sec>4102444800LL)
-        return {mono,none,Quality::unknown}; // plausible RTC/TLS preflight, 2024..2100
+    if (gettimeofday(&t,nullptr)!=0) return {mono,none,Quality::unknown};
+    const auto wall=wallMicros(t);
+    if (wall==none) return {mono,none,Quality::unknown};
     const bool recent=uint32_t(mono/second)+1-when<=3700;
-    return {mono,t.tv_sec*second+t.tv_usec/1000,online.load()&&recent ? Quality::synced : Quality::holdover};
+    return {mono,wall/1000,online.load()&&recent ? Quality::synced : Quality::holdover};
 }
 void Output::initialize() {
 #ifndef MG_LAB
@@ -181,6 +207,7 @@ void Output::initialize() {
     drive_.usable=outOkay && inOkay;
     stopLocked(gpio_get_level(stopPin)==0,monoNow());
 #endif
+    clockOutput.store(this); // one hardware output per controller, after initialization
 }
 void Output::writePin(bool on) {
 #ifndef MG_LAB
@@ -203,6 +230,7 @@ void Output::closeLocked(Reason why,Ms now) {
         drive_.offReason=why;
     }
     deadline_=none;
+    clockFence_={};
 }
 void Output::stopLocked(bool low,Ms now) {
     if (low) {
@@ -259,29 +287,92 @@ Drive Output::read() {
     return state;
 }
 bool Output::open(Ms duration,Ms until,uint32_t stops,Drive& actual,BlockFence fence) {
-    const auto blockDeadline=fence.deadline();
+    auto blockDeadline=fence.deadline();
     const bool watch=fence.anchor.usable();
-    const bool clockOkay=!watch || fence.check(WallClock::sample())==Reason::none;
+    uint64_t generation=0;
+    ClockReading reading;
+    if (watch) {
+        portENTER_CRITICAL(&lock_);
+        generation=clockGeneration_;
+        portEXIT_CRITICAL(&lock_);
+        // Newlib can take its RTC/boot-time lock. Keep the civil read outside
+        // the GPIO critical section and validate it against writers inside.
+        reading=readForOpen();
+    }
     portENTER_CRITICAL(&lock_);
-    const auto now=monoNow();
+    const auto checkedAtUs=esp_timer_get_time();
+    bool clockOkay=true;
+    if (watch) {
+        clockOkay=!clockWriters_ && generation==clockGeneration_ && reading.freshAt(checkedAtUs);
+        if (clockOkay) {
+            // The civil read can have occurred at any point between the two
+            // timer samples. Check both ends and use the earlier safe cutoff.
+            const auto earliestUs=reading.wallUs+checkedAtUs-reading.throughUs;
+            const auto latestUs=reading.wallUs+checkedAtUs-reading.fromUs;
+            clockOkay=fence.check({checkedAtUs/1000,earliestUs/1000,Quality::holdover})==Reason::none &&
+                fence.check({checkedAtUs/1000,latestUs/1000,Quality::holdover})==Reason::none;
+            if (clockOkay && blockDeadline!=none)
+                blockDeadline=std::min(blockDeadline,(checkedAtUs+fence.wall*1000-latestUs)/1000);
+        }
+    }
+    const auto pinSampleUs=watch ? esp_timer_get_time() : checkedAtUs;
+    const auto now=pinSampleUs/1000;
 #ifndef MG_LAB
     stopLocked(gpio_get_level(stopPin)==0,now);
 #endif
     const bool allowed=duration>0 && duration<=windowSeconds*second && !drive_.on &&
         enabled_ && drive_.usable && timingOkay_ && !drive_.stopHeld && stops==drive_.stops &&
-        clockOkay && now<until && (blockDeadline==none || now<blockDeadline) && beat_!=none && now-beat_<=controlLease;
+        clockOkay && (!watch || reading.freshAt(pinSampleUs)) && now<until &&
+        (blockDeadline==none || now<blockDeadline) && beat_!=none && now-beat_<=controlLease;
     if (allowed) {
+        writePin(true);
         deadline_=now+duration;
         deadlineReason_=Reason::deadline;
         if (blockDeadline!=none && blockDeadline<deadline_) {
             deadline_=blockDeadline; deadlineReason_=Reason::block_window_active;
         }
+        clockFence_=fence;
         drive_.on=true; drive_.onAt=now; drive_.offAt=none; drive_.offReason=Reason::none;
-        writePin(true);
         actual=drive_;
     }
     portEXIT_CRITICAL(&lock_);
     return allowed;
+}
+void Output::beforeClockSet(const timeval& value) {
+    const auto wall=wallMicros(value);
+    portENTER_CRITICAL(&lock_);
+    ++clockWriters_;
+    ++clockGeneration_;
+    if (drive_.on && clockFence_.anchor.usable()) {
+        const auto nowUs=esp_timer_get_time();
+        const auto now=nowUs/1000;
+#ifndef MG_LAB
+        stopLocked(gpio_get_level(stopPin)==0,now);
+#endif
+        if (drive_.on && now>=deadline_) closeLocked(deadlineReason_,now);
+        if (drive_.on) {
+            const Sample proposed{now,wall==none ? none : wall/1000,Quality::holdover};
+            const auto why=clockFence_.check(proposed);
+            if (why!=Reason::none) {
+                // This close precedes publication of the new civil time.
+                closeLocked(why==Reason::block_window_active ? Reason::clock_jump : why,now);
+            } else if (clockFence_.wall!=none) {
+                const auto revised=(nowUs+clockFence_.wall*1000-wall)/1000;
+                if (revised<=now) closeLocked(Reason::clock_jump,now);
+                else if (revised<deadline_) {
+                    deadline_=revised;
+                    deadlineReason_=Reason::block_window_active;
+                }
+            }
+        }
+    }
+    portEXIT_CRITICAL(&lock_);
+}
+void Output::afterClockSet() {
+    portENTER_CRITICAL(&lock_);
+    --clockWriters_;
+    ++clockGeneration_;
+    portEXIT_CRITICAL(&lock_);
 }
 Drive Output::close(Reason why) {
     portENTER_CRITICAL(&lock_);
@@ -289,6 +380,18 @@ Drive Output::close(Reason why) {
     auto actual=drive_;
     portEXIT_CRITICAL(&lock_);
     return actual;
+}
+
+// Arduino's default immediate SNTP mode reaches this symbol before its
+// post-update callback. The SDK clock write itself never holds the GPIO lock.
+extern "C" int __real_settimeofday(const timeval*, const struct timezone*);
+extern "C" int __wrap_settimeofday(const timeval* time, const struct timezone* tz) {
+    auto* output=clockOutput.load();
+    if (!output || !time) return __real_settimeofday(time,tz);
+    output->beforeClockSet(*time);
+    const auto result=__real_settimeofday(time,tz);
+    output->afterClockSet();
+    return result;
 }
 
 bool LocalFile::mount() {

@@ -92,6 +92,23 @@ BlockStart nextBlockStart(const Config& c, Ms wall) {
     }
     return first;
 }
+Ms previousBlockEnd(const Config& c, Ms wall) {
+    if (c.blocks.empty() || wall<minUtc || wall>maxUtc) return none;
+    Ms latest=none;
+    const auto inWeek=weekTime(wall);
+    for (const auto& b:c.blocks) {
+        if (b.kind==BlockKind::once) {
+            if (b.end<=wall) latest=std::max(latest,b.end);
+        } else {
+            for (int d=0;d<7;++d) if (b.weekdays&(1U<<d)) {
+                const auto end=(d*day+(b.localMinute+b.durationMinutes)*minute)%week;
+                const auto elapsed=(inWeek+week-end)%week;
+                latest=std::max(latest,wall-elapsed);
+            }
+        }
+    }
+    return latest;
+}
 Ms slotOf(Ms wall) { return wall < 0 ? none : wall / minute * minute; }
 bool due(const Schedule& s, Ms slot) {
     if (!s.enabled || slot < s.from || slot < 0 || slot % minute ||

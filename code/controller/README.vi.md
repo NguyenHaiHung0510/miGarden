@@ -45,6 +45,8 @@ Partition bảng **default 4 MiB**: app0 `0x10000`/ `0x140000`, app1 `0x150000`/
 
 Output adapter có task kiểm mỗi 5 ms, đọc STOP thô và giữ khóa đến khi nhả ổn định 35 ms. START chỉ nhận cạnh nhấn sau mức nhả ổn định, không lặp vì giữ. Output dừng theo deadline hoặc lease của control task mất 2 giây; task control có watchdog trong release. HTTPS dùng task khác. Flash stall/RTOS/reset và mức S khi bo mất điện/sự cố driver chưa được đo, vì vậy các con số này chưa là giới hạn phản ứng ở tủ. Giữ van khóa tay độc lập theo [operations](../../docs/operations.md).
 
+Khi có khoảng chặn, firmware lấy mẫu UTC ngoài khóa GPIO và kiểm lại trong khóa bằng `esp_timer_get_time()`. Mẫu phải dưới 1.000 µs tại lần kiểm ngay trước GPIO và thuộc cùng đoạn giữa hai lần ghi giờ. Build bọc `settimeofday` của SNTP immediate để lượt ghi giờ và lệnh mở có thứ tự xác định qua cùng khóa. SDK thực hiện việc đổi giờ ngoài khóa. Nếu giờ đề xuất không hợp lệ hoặc đưa phiên qua biên, output đóng trước lần ghi giờ. Với hiệu chỉnh nhỏ trong khoảng cho phép, deadline chỉ có thể được rút ngắn. Đường này không thêm task. Mốc 1.000 µs là kiểm tuổi mẫu, còn thời gian thực tế từ mẫu đến chân GPIO và giới hạn của timer khi flash stall cần đo trên bo.
+
 PM disposition F2: task có thể đóng trễ deadline danh nghĩa. Sổ giữ elapsed thực
 (host kiểm delay7ms và reboot), không ép bằng planned duration hoặc tự giảm
 1800/7200 bằng headroom mới. Không cam kết hard real-time0ms; task/deadline/lease

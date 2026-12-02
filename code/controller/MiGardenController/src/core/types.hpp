@@ -225,6 +225,7 @@ bool due(const Schedule&, Ms slot);
 uint32_t activeBlock(const Config&, Ms wall);
 struct BlockStart { Ms wall = none; uint32_t id = 0; };
 BlockStart nextBlockStart(const Config&, Ms wall);
+Ms previousBlockEnd(const Config&, Ms wall);
 Ms slotOf(Ms wall);
 Ms rollingUsage(const std::vector<Range>&, Ms end);
 Ms rollingPeak(const std::vector<Range>&, Range proposed);

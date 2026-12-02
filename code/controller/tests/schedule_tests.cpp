@@ -136,6 +136,50 @@ void correctionAndStopWinAtBoundary() {
     }
 }
 
+void clockChangesAfterFinalCoreSample() {
+    for (const Ms step:{Ms{500},Ms{751},Ms{1000},Ms{60000}}) {
+        Fixture f;
+        auto c=f.config();
+        c.scheduleControls=true;
+        c.blocks={once(3,baseTime+minute,baseTime+3*minute)};
+        f.apply(c); f.advance(minute-400);
+        f.actuator.beforeOpen=[&] { f.clock.s.wall+=step; };
+        f.tick(true);
+        const auto reports=f.offer();
+        const auto* rejected=find(reports,Kind::request_rejected,Reason::block_window_active);
+        CHECK(f.actuator.opens==0 && rejected && rejected->blockId==3);
+        CHECK(f.c->ledger().session.phase==Session::Phase::idle);
+    }
+    for (bool stop:{false,true}) {
+        Fixture f;
+        auto c=f.config();
+        c.scheduleControls=true;
+        c.blocks={once(5,baseTime+minute,baseTime+3*minute)};
+        f.apply(c); f.advance(minute-100);
+        f.actuator.beforeOpen=[&] {
+            f.clock.s.quality=Quality::unknown;
+            if (stop) f.actuator.pressStop();
+        };
+        f.tick(true);
+        const auto reports=f.offer();
+        CHECK(f.actuator.opens==0);
+        CHECK(find(reports,Kind::request_rejected,stop ? Reason::stopped : Reason::time_unknown));
+    }
+}
+
+void retreatIntoJustEndedBlock() {
+    Fixture f;
+    auto c=f.config();
+    c.scheduleControls=true;
+    c.blocks={once(9,baseTime,baseTime+minute)};
+    f.apply(c); f.advance(minute+100);
+    f.actuator.beforeOpen=[&] { f.clock.s.wall-=200; };
+    f.tick(true);
+    const auto reports=f.offer();
+    const auto* rejected=find(reports,Kind::request_rejected,Reason::block_window_active);
+    CHECK(f.actuator.opens==0 && rejected && rejected->blockId==9);
+}
+
 void revisionEditsAndDowngrade() {
     Fixture f;
     auto c=f.config();
@@ -382,6 +426,8 @@ int main(int argc,char** argv) {
         {"allSourcesAndStopAtBlock",allSourcesAndStopAtBlock},
         {"outputFenceAndUntrustedClock",outputFenceAndUntrustedClock},
         {"correctionAndStopWinAtBoundary",correctionAndStopWinAtBoundary},
+        {"clockChangesAfterFinalCoreSample",clockChangesAfterFinalCoreSample},
+        {"retreatIntoJustEndedBlock",retreatIntoJustEndedBlock},
         {"revisionEditsAndDowngrade",revisionEditsAndDowngrade},
         {"recurringCollisionAndBusy",recurringCollisionAndBusy},
         {"clockJumpAndLostQuality",clockJumpAndLostQuality},
