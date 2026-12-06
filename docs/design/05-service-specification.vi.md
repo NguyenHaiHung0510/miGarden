@@ -17,7 +17,7 @@ Service ở đây là năng lực logic. Một service không bắt buộc một
 | S5-SV01 | Quản lý nội dung lịch mong muốn | FR01/UC01: tạo, đọc, sửa, pause/enable; lưu desired không đợi Controller online |
 | S5-SV02 | Áp dụng và xác nhận nội dung lịch tại Controller | FR01/02/UC01: saved khác applied, thất bại/chưa rõ áp dụng không thành success giả |
 | S5-SV03 | Đánh giá một cơ hội lịch đến hạn | FR02/UC02: occurrence có thể bị bỏ qua trước khi sinh START; giữ no-double/no-catch-up |
-| S5-SV04 | Tiếp nhận và thực thi START có giới hạn | FR02/03/06, UC02–04: ba nguồn dùng cùng cửa kiểm tra/thực thi, không ba đường mở nước khác nhau |
+| S5-SV04 | Tiếp nhận và thực thi START có giới hạn | FR02/03/06, UC02–04: lịch định kỳ, lượt hẹn, nút và web dùng cùng cửa kiểm tra/thực thi. Bo xét khoảng chặn đã áp dụng ở cửa này. |
 | S5-SV05 | Tiếp nhận STOP và yêu cầu đóng | FR03/06, UC02–04/LC01: không đòi OPEN gates hay Session đã biết; xử lý pending START cũ |
 | S5-SV06 | Đồng bộ và tiếp nhận reports/history | FR04/05, UC01–05: event cũ có thể đến trễ/trùng; sync không thực thi action |
 | S5-SV07 | Tra cứu trạng thái hiện biết | FR07/UC05: dashboard desired/applied/output/session/connectivity kèm freshness/unknown |

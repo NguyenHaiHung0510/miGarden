@@ -9,7 +9,7 @@
 UC ghi bên tham gia, trigger, input, preconditions, luồng, output/feedback và nhánh lỗi. Khi coi microSched + Controller là hệ thống, chủ vườn là actor ngoài; clock/scheduler là thành phần/sự kiện nội bộ, không phải người dùng.
 
 - Zone là đích điều khiển, lịch và lịch sử; Area nhóm Zone. Ban đầu A, sau đó B/C/D trong capacity chưa xác minh của cùng một ESP32; phương án một van nhánh/Zone. Preview/history theo Zone, không danh sách chậu hoặc inventory/assignment CRUD.
-- Mỗi Zone tối đa một lịch logic hoạt động tại local. Desired đã lưu khác last-known applied; applied không bằng enabled/readiness/physical state. Nội dung được dùng cho lịch sử phải còn resolve được khi cấu hình hiện tại đổi.
+- Mỗi Zone tối đa một lịch logic hoạt động tại local. Cấu hình Khu A hỗ trợ nhiều khoảng chặn và lượt hẹn cùng lịch đó. Desired đã lưu khác last-known applied; applied không bằng enabled/readiness/physical state. Nội dung được dùng cho lịch sử phải còn resolve được khi cấu hình hiện tại đổi.
 - Giờ Hà Nội UTC+7 cố định; once/daily/weekly/interval với ngày hiệu lực/cửa sổ/anchor phù hợp. Start/interval chia 1 phút, duration chia 15 giây; không phải clock accuracy hoặc water defaults.
 - Schedule/local_button/remote cùng qua local arbiter, all-source cumulative limits/interlock và time/config/policy/accounting/target đáng tin. Lịch/nút không cần cloud grant từng lần; remote cần quyền/đích/identity/hiệu lực/confirmation và handoff hợp lệ, chưa chọn transport/protocol.
 - STOP ưu tiên CLOSE và ngăn pending START cũ tự mở sau STOP; không cần OPEN gates. START bận bị từ chối, không queue muộn. STOP không tự pause lịch tương lai chưa thành intent.
@@ -129,6 +129,23 @@ flowchart LR
 ```
 
 **Điểm cần hiểu:** tự chủ local có điều kiện và giới hạn; safety ở tại chỗ, lịch sử có thể lên web muộn.
+
+### Khoảng chặn và lượt hẹn Khu A
+
+Trong UC01, người dùng xem lại các khoảng/lượt hẹn đã lưu và bản cuối cùng bo đã áp dụng. Mỗi thao tác ghi một bản đầy đủ mới, giữ ID của mục đang sửa. Bo xác nhận sau khi kiểm và ghi bền. Nếu bo đang tưới, web chờ lần đồng bộ khi đầu ra đã đóng. Xác nhận của phiên bản cũ tới muộn vẫn thuộc phiên bản cũ.
+
+Trong UC02, bo xét một lượt hẹn lúc đồng hồ tin cậy đi qua phút đã lưu. Ví dụ thứ Tư 07:00 có cả lịch định kỳ và lượt hẹn. Bo xét lịch định kỳ trước và ghi lý do cho lượt hẹn trong phút đó. Nếu đã áp dụng khoảng chặn 06:45–07:15, bo vẫn ghi các lần xét và lý do bị chặn. Tới 07:15, một yêu cầu mới có thể được xét ngay. Các lần đã xét lúc 07:00 giữ kết quả cũ.
+
+| Tình huống | Hành vi và bằng chứng |
+| --- | --- |
+| Khoảng chặn bắt đầu giữa một lượt | Deadline cục bộ đưa đầu ra về OFF. Report phiên giữ thời lượng thực đã quan sát cùng ID khoảng và bản cấu hình chặn. |
+| Nút tại tủ hoặc web nhấn giữa khoảng (UC03/UC04) | START có kết quả từ chối ở bo. Grant web còn chờ bị vô hiệu nếu tới cửa thực thi trong khoảng. STOP vật lý/remote vẫn xử lý trước. |
+| Sửa/hủy qua giờ, hai bản ghi cùng phút | App báo xung đột khi nhập/lưu. Bo từ chối bundle lỗi, giữ bản đang áp dụng. Hủy lượt được xác nhận bằng bản bo áp dụng đã bỏ đúng ID. |
+| Lịch định kỳ và một lượt hẹn cùng phút | Chỉ lịch định kỳ có thể mở cho phút đó. Lượt hẹn có kết quả riêng. Khi STOP cùng lúc hoặc khoảng chặn có hiệu lực, kết quả có lý do tương ứng. |
+| Lượt hẹn lỡ qua reboot, nhảy/mất giờ hoặc hết chỗ report | Bo giữ mốc chống replay. Khi có thời gian và journal tin cậy, ghi kết quả bỏ qua và lý do. Thiếu sức chứa có thể để lại khoảng trống evidence mà vẫn giữ an toàn. |
+| Đồng bộ lịch sử sau reconnect (UC05) | App nối kết quả hoặc phiên theo đúng ID và config. Kết quả từ chối/bỏ qua chưa tạo phiên. Phiên đang xử lý khi mất nguồn giữ recovery và unknown như các nguồn khác. |
+
+[Chi tiết wire, ví dụ giờ và bản tương thích](../../contracts/zone-a/v1/schedule-controls.vi.md).
 
 ## S2-UC03 — START/STOP vật lý tại nguồn
 

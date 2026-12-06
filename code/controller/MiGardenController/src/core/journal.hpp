@@ -26,7 +26,7 @@ public:
                 const std::vector<EventId>& ack = {});
     bool prepare(size_t frames); // idle only: reserve log bytes or compact
     bool verifyTail();
-    std::vector<Event> pending(uint64_t prioritySequence = 0);
+    std::vector<Event> pending(uint64_t prioritySequence = 0, bool includeSchedule = true);
     bool hasStopReceipt(const BootId&, const Id&); // exact RAM index, no storage before CLOSE
     bool inferredReboot()const{return inferredReboot_;}
     bool healthy() const { return okay_; }
@@ -35,7 +35,7 @@ public:
     static std::vector<uint8_t> genesis(); // offline tool and separate commissioner; never normal runtime
     static constexpr uint32_t maxFrame = 24 * 1024, maxLog = 448 * 1024;
 private:
-    struct Index { uint64_t sequence; uint32_t offset, crc; uint16_t length; };
+    struct Index { uint64_t sequence; uint32_t offset, crc; uint16_t length; bool schedule; };
     struct Receipt { uint64_t sequence; std::string key; };
     using Bytes = std::vector<uint8_t>;
     LogFile& file_;

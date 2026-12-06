@@ -44,7 +44,7 @@ $utf8=New-Object System.Text.UTF8Encoding($false)
 $f="-DMG_BUILD_ID=$id"
 if ($Profile -ne 'release') { $f+=' -DMG_LAB=1' }
 if ($Profile -eq 'commissioner') { $f+=' -DMG_COMMISSION=1' }
-$link='-Wl,--wrap=esp_partition_erase_range,--wrap=esp_core_dump_write'
+$link='-Wl,--wrap=esp_partition_erase_range,--wrap=esp_core_dump_write,--wrap=settimeofday'
 if ($Profile -eq 'commissioner') { $link+=',--wrap=esp_partition_write,--wrap=esp_partition_write_raw' }
 $argsList=@('compile','--config-file',$CliConfig,'--fqbn',$fqbn,'--build-path',$out,
     '--library',$JsonLibrary,'--build-property',"compiler.cpp.extra_flags=$f",
@@ -87,6 +87,8 @@ try {
         $partitions=Get-Content -Raw -LiteralPath (Join-Path $out 'partitions.csv')
         $map=Join-Path $out 'MiGardenController.ino.map'
         $guard=Select-String -LiteralPath $map -Pattern '^\s+0x[0-9a-f]+\s+__wrap_esp_partition_erase_range\s*$' -Quiet
+        $clockGuard=($Profile -eq 'commissioner' -or
+            (Select-String -LiteralPath $map -Pattern '^\s+0x[0-9a-f]+\s+__wrap_settimeofday\s*$' -Quiet))
         $writeGuard=($Profile -ne 'commissioner' -or
             ((Select-String -LiteralPath $map -Pattern '^\s+0x[0-9a-f]+\s+__wrap_esp_partition_write\s*$' -Quiet) -and
              (Select-String -LiteralPath $map -Pattern '^\s+0x[0-9a-f]+\s+__wrap_esp_partition_write_raw\s*$' -Quiet)))
@@ -101,7 +103,7 @@ try {
             $partitions -notmatch '(?m)^app0,\s*app,\s*ota_0,\s*0x10000,\s*0x140000,?\r?$' -or
             $partitions -notmatch '(?m)^app1,\s*app,\s*ota_1,\s*0x150000,\s*0x140000,?\r?$' -or
             $partitionHash -ne '148b959cbff1c38aa8e1d5c0ba9d612c54997b945e56a63f41223eef650653a1' -or
-            !$guard -or !$writeGuard) {
+            !$guard -or !$writeGuard -or !$clockGuard) {
             $gate='REJECTED_ARTIFACT'
         } else { $gate='PASS' }
     }
