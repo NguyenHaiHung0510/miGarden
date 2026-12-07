@@ -1,4 +1,5 @@
 #pragma once
+#include "../button_input.hpp"
 #include "../../core/controller.hpp"
 #include "../../core/wire.hpp"
 #include "../../connectivity/wifi_profile.hpp"
@@ -47,14 +48,14 @@ public:
 private:
     portMUX_TYPE lock_=portMUX_INITIALIZER_UNLOCKED;
     Drive drive_;
-    bool enabled_=false, startArmed_=false, startSent_=false, edge_=false, busyEdge_=false, timingOkay_=false;
-    Ms deadline_=none, beat_=none, startSince_=none, stopRelease_=none;
+    bool enabled_=false, timingOkay_=false, buttonInputsOkay_=false;
+    Ms deadline_=none, beat_=none;
     Reason deadlineReason_=Reason::deadline;
     BlockFence clockFence_;
     uint64_t clockGeneration_=0;
     unsigned clockWriters_=0;
-    uint32_t startStop_=0,edgeStop_=0;
-    bool pressBlocked_=false;
+    StartButton startButton_;
+    StopButton stopButton_;
     void writePin(bool);
     void closeLocked(Reason,Ms);
     void stopLocked(bool,Ms);

@@ -775,6 +775,7 @@ Snapshot Controller::snapshot() {
     Snapshot s;
     const auto d=output_.read();
     s.time=clock_.now(); s.epoch=epoch_; s.applied=state_.applied.ref; s.on=d.on;
+    s.buttons=d.buttons;
     s.scheduleControls=state_.applied.scheduleControls;
     if (s.time.usable()) s.blockId=activeBlock(state_.applied,s.time.wall);
     if (d.on && running_ && state_.session.phase==Session::Phase::running) {

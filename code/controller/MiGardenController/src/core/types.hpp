@@ -48,6 +48,7 @@ inline bool visible(std::string_view s) {
     return true;
 }
 enum class Quality : uint8_t { unknown, synced, holdover };
+enum class ButtonState : uint8_t { released=0, green=1, red=2, both=3, unknown };
 enum class Source : uint8_t { none, schedule, local_button, remote, reservation };
 enum class Kind : uint8_t {
     config_applied, config_rejected, request_received, request_rejected,
@@ -206,6 +207,7 @@ struct Snapshot {
     Session active;
     uint32_t elapsedSeconds = 0;
     bool scheduleControls = false;
+    ButtonState buttons = ButtonState::unknown; // optional HTTP metadata only
     uint32_t blockId = 0;
 };
 struct Exchange {

@@ -61,7 +61,7 @@ esp_err_t event(esp_http_client_event_t* ev) {
     }
     return ESP_OK;
 }
-Result exchangeHttps(const Provision& profile,const std::string& payload) {
+Result exchangeHttps(const Provision& profile,const std::string& payload,ButtonState buttons) {
     auto url=std::string(profile.baseUrl.view());
     if (url.back()=='/') url.pop_back();
     url+=exchangePath;
@@ -86,6 +86,11 @@ Result exchangeHttps(const Provision& profile,const std::string& payload) {
         esp_http_client_set_header(h,"X-MiGarden-Schedule-Extension",scheduleExtension)==ESP_OK &&
         esp_http_client_set_header(h,"Connection","close")==ESP_OK &&
         esp_http_client_set_post_field(h,payload.data(),payload.size())==ESP_OK;
+    if (configured) {
+        // Optional: an add failure must not prevent the configured exchange.
+        if (const auto* value=buttonStateValue(buttons))
+            (void)esp_http_client_set_header(h,buttonStateHeader,value);
+    }
     const auto code=configured?esp_http_client_perform(h):ESP_FAIL;
     int tls=0, flags=0;
     const int transport=esp_http_client_get_and_clear_last_tls_error(h,&tls,&flags);
@@ -101,6 +106,7 @@ struct Network::Job {
     std::unique_ptr<Reply> reply;
     std::string request;
     bool optionalBody=false;
+    ButtonState buttons=ButtonState::unknown;
 };
 bool Network::begin(Provision&& p) {
     provision_=std::move(p);
@@ -165,7 +171,7 @@ void Network::work() {
         std::unique_ptr<Job> job(raw);
         auto reply=std::move(job->reply);
         if (connected) {
-            auto r=exchangeHttps(provision_,job->request);
+            auto r=exchangeHttps(provision_,job->request,job->buttons);
             reply->headerRetry=r.retry;
             if (r.status==200 || r.status==202) {
                 reply->accepted=decodeExchange(r.body,reply->exchange)==WireError::none;
@@ -243,6 +249,7 @@ void Network::submit(Controller& c) {
     health.sync=current==idle?"OK":current==transient_error?"RETRY":
         current==wifi_pending?"WIFI_PENDING":current==clock_pending?"CLOCK_PENDING":"UNKNOWN";
     job->optionalBody=quietHealth_ || scheduleControls_;
+    job->buttons=s.buttons;
     if (!encodeExchange(provision_.device,c.bootId(),s,records,job->request,
                         quietHealth_ ? &health : nullptr,scheduleControls_ ? buildId : nullptr)) {
         status_=wire_error; policy_.permanent(); return;

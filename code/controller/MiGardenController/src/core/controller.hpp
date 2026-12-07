@@ -9,6 +9,7 @@ public:
 };
 struct Drive {
     bool on = false, stopHeld = false, usable = true;
+    ButtonState buttons = ButtonState::unknown;
     uint32_t stops = 0;
     Ms onAt = none, offAt = none;
     Reason offReason = Reason::none;
