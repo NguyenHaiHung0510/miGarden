@@ -61,7 +61,7 @@ std::atomic<uint32_t> lastSync{0};
 std::atomic<bool> online{false};
 std::atomic<Output*> clockOutput{nullptr};
 constexpr gpio_num_t startPin=GPIO_NUM_33, stopPin=GPIO_NUM_32, valvePin=GPIO_NUM_27;
-constexpr Ms debounce=35, controlLease=2*second;
+constexpr Ms controlLease=2*second;
 constexpr char mountAt[]="/mg";
 constexpr char key[]="profile-v1";
 std::string livePath() { return std::string(mountAt)+"/"+journalName; }
@@ -203,8 +203,8 @@ void Output::initialize() {
     gpio_config_t in{};
     in.pin_bit_mask=(1ULL<<startPin)|(1ULL<<stopPin); in.mode=GPIO_MODE_INPUT;
     in.pull_up_en=GPIO_PULLUP_ENABLE;
-    const bool inOkay=gpio_config(&in)==ESP_OK;
-    drive_.usable=outOkay && inOkay;
+    buttonInputsOkay_=gpio_config(&in)==ESP_OK;
+    drive_.usable=outOkay && buttonInputsOkay_;
     stopLocked(gpio_get_level(stopPin)==0,monoNow());
 #endif
     clockOutput.store(this); // one hardware output per controller, after initialization
@@ -233,14 +233,8 @@ void Output::closeLocked(Reason why,Ms now) {
     clockFence_={};
 }
 void Output::stopLocked(bool low,Ms now) {
-    if (low) {
-        stopRelease_=none;
-        if (!drive_.stopHeld) { ++drive_.stops; drive_.stopHeld=true; }
-        closeLocked(Reason::stopped,now);
-    } else if (drive_.stopHeld) {
-        if (stopRelease_==none) stopRelease_=now;
-        if (now-stopRelease_>=debounce) drive_.stopHeld=false;
-    }
+    stopButton_.sample(low,now,drive_.stopHeld,drive_.stops);
+    if (low) closeLocked(Reason::stopped,now);
 }
 void Output::service() {
     portENTER_CRITICAL(&lock_);
@@ -248,21 +242,7 @@ void Output::service() {
     timingOkay_=true;
 #ifndef MG_LAB
     stopLocked(gpio_get_level(stopPin)==0,now); // first LOW closes; only release is debounced
-    const bool low=gpio_get_level(startPin)==0;
-    if (low) {
-        // Capture busy at the *first* sampled LOW, not when debounce completes.
-        if (startSince_==none) {
-            startSince_=now; startSent_=false; pressBlocked_=!enabled_ || drive_.on || drive_.stopHeld; startStop_=drive_.stops;
-        }
-        if (startArmed_ && !startSent_ && !edge_ && now-startSince_>=debounce) {
-            startSent_=true; startArmed_=false; edge_=true;
-            busyEdge_=pressBlocked_; edgeStop_=startStop_;
-        }
-    } else { startSince_=none; startSent_=false; }
-    // Release is debounced separately; held START at boot cannot open.
-    static Ms released=none;
-    if (low) released=none;
-    else { if (released==none) released=now; if (now-released>=debounce) startArmed_=true; }
+    startButton_.sample(gpio_get_level(startPin)==0,now,!enabled_ || drive_.on || drive_.stopHeld,drive_.stops);
 #endif
     if (drive_.on && now>=deadline_) closeLocked(deadlineReason_,now);
     else if (drive_.on && (beat_==none || now-beat_>controlLease)) {
@@ -275,7 +255,7 @@ void Output::touch() {
 }
 bool Output::startEdge(bool& busy) {
     portENTER_CRITICAL(&lock_);
-    const bool edge=edge_; busy=edge && (busyEdge_ || edgeStop_!=drive_.stops); edge_=false;
+    const bool edge=startButton_.takeEdge(drive_.stops,busy);
     portEXIT_CRITICAL(&lock_);
     return edge;
 }
@@ -283,6 +263,10 @@ Drive Output::read() {
     portENTER_CRITICAL(&lock_);
     auto state=drive_;
     state.usable=state.usable && enabled_ && timingOkay_;
+#ifndef MG_LAB
+    if (buttonInputsOkay_)
+        state.buttons=observedButtons(startButton_.level(),stopButton_.level(state.stopHeld));
+#endif
     portEXIT_CRITICAL(&lock_);
     return state;
 }

@@ -1,4 +1,5 @@
 #include "fixture.hpp"
+#include "../MiGardenController/src/platform/button_input.hpp"
 #include "sync_policy.hpp"
 #include "wire.hpp"
 #include <ArduinoJson.h>
@@ -684,6 +685,155 @@ void maintenanceGate() {
     f.tick(true);
     CHECK(f.actuator.opens==2);
 }
+void physicalStartBootAndBounce() {
+    StartButton start;
+    bool busy=false;
+    start.sample(true,0,false,0);
+    start.sample(true,34,false,0);
+    CHECK(start.level()==ButtonLevel::unknown && !start.takeEdge(0,busy));
+    start.sample(true,35,false,0);
+    CHECK(start.level()==ButtonLevel::pressed && !start.takeEdge(0,busy));
+    start.sample(false,40,false,0);
+    start.sample(true,74,false,0);
+    start.sample(true,120,false,0);
+    CHECK(start.level()==ButtonLevel::pressed && !start.takeEdge(0,busy));
+    start.sample(false,125,false,0);
+    start.sample(false,160,false,0);
+    CHECK(start.level()==ButtonLevel::released);
+    start.sample(true,165,false,0);
+    start.sample(false,199,false,0);
+    start.sample(true,205,false,0);
+    start.sample(true,239,false,0);
+    CHECK(start.level()==ButtonLevel::released && !start.takeEdge(0,busy));
+    start.sample(true,240,false,0);
+    CHECK(start.level()==ButtonLevel::pressed && start.takeEdge(0,busy) && !busy);
+    start.sample(true,2000,false,0);
+    CHECK(!start.takeEdge(0,busy));
+    start.sample(false,2005,false,0);
+    start.sample(false,2039,false,0);
+    CHECK(start.level()==ButtonLevel::pressed);
+    start.sample(false,2040,false,0);
+    CHECK(start.level()==ButtonLevel::released);
+}
+void physicalStopReleaseAndMasks() {
+    StopButton stop;
+    StartButton start;
+    Drive d;
+    auto sampleStop=[&](bool low,Ms now) { stop.sample(low,now,d.stopHeld,d.stops); };
+    auto value=[&]() {
+        const auto* text=buttonStateValue(observedButtons(start.level(),stop.level(d.stopHeld)));
+        return text ? std::string_view(text) : std::string_view{};
+    };
+    CHECK(value().empty() && !buttonStateValue(ButtonState(255)));
+    sampleStop(false,0);
+    start.sample(false,0,false,0);
+    start.sample(false,35,false,0);
+    sampleStop(false,34);
+    CHECK(value().empty());
+    sampleStop(false,35);
+    CHECK(value()=="v1-0");
+    start.sample(true,40,false,0);
+    start.sample(true,75,false,0);
+    CHECK(value()=="v1-1");
+    sampleStop(true,76);
+    CHECK(d.stopHeld && d.stops==1 && value()=="v1-3");
+    bool busy=false;
+    CHECK(start.takeEdge(d.stops,busy) && busy); // STOP after the START edge fences it
+    start.sample(false,80,false,1);
+    start.sample(false,115,false,1);
+    CHECK(value()=="v1-2");
+    sampleStop(false,120);
+    sampleStop(true,154);
+    sampleStop(false,155);
+    sampleStop(false,189);
+    CHECK(d.stopHeld && d.stops==1 && value()=="v1-2");
+    sampleStop(false,190);
+    CHECK(!d.stopHeld && d.stops==1 && value()=="v1-0");
+
+    StopButton bootStop;
+    bootStop.sample(true,0,d.stopHeld,d.stops);
+    CHECK(d.stopHeld && d.stops==2 && bootStop.level(d.stopHeld)==ButtonLevel::pressed);
+}
+void physicalStartControlGuards() {
+    Fixture f;
+    auto config=f.config("button-guards",{15,30,windowSeconds,120});
+    config.scheduleControls=true;
+    config.blocks={{1,BlockKind::once,baseTime+minute,baseTime+2*minute}};
+    f.apply(config);
+    StartButton start;
+    auto sample=[&](bool low) {
+        const auto d=f.actuator.read();
+        start.sample(low,f.clock.s.mono,d.on || d.stopHeld,d.stops);
+        bool busy=false;
+        const bool edge=start.takeEdge(d.stops,busy);
+        f.tick(edge,busy);
+    };
+    auto release=[&] {
+        sample(false); f.gap(35); sample(false);
+    };
+    auto press=[&] {
+        sample(true); f.gap(35); sample(true);
+    };
+    release();
+    f.advance(minute);
+    press();
+    CHECK(!f.actuator.opens && find(f.offer(),Kind::request_rejected,Reason::block_window_active));
+    f.advance(minute);
+    sample(true);
+    CHECK(start.level()==ButtonLevel::pressed && !f.actuator.opens);
+    release();
+    press();
+    CHECK(f.actuator.opens==1 && f.c->snapshot().on);
+    f.advance(15*second);
+    sample(true);
+    CHECK(f.actuator.opens==1 && !f.c->snapshot().on);
+    release();
+    press();
+    CHECK(f.actuator.opens==2 && f.c->snapshot().on);
+    release();
+    f.advance(f.actuator.deadline-f.clock.s.mono-10);
+    sample(true);
+    f.gap(35);
+    sample(true);
+    CHECK(f.actuator.opens==2 && !f.c->snapshot().on);
+    CHECK(find(f.offer(),Kind::request_rejected,Reason::busy));
+    release();
+    press();
+    CHECK(f.actuator.opens==3 && f.c->snapshot().on);
+    f.actuator.pressStop();
+    f.tick();
+    CHECK(!f.c->snapshot().on && find(f.offer(),Kind::stop_processed));
+}
+void physicalSnapshotAndCadence() {
+    Fixture f;
+    f.apply(f.config());
+    const auto plain=f.c->snapshot();
+    CHECK(plain.buttons==ButtonState::unknown && !buttonStateValue(plain.buttons));
+    const auto change=f.c->change();
+    const auto writes=f.storage.appendNumber;
+    const auto reports=f.offer();
+    const Id device=id("synthetic-device");
+    SyncPolicy sync;
+    CHECK(sync.due(0,true,change));
+    sync.sent(change);
+    sync.ok(0,false,false,5,-1,true,true);
+    f.actuator.d.buttons=ButtonState::green;
+    f.tick();
+    const auto captured=f.c->snapshot();
+    f.actuator.d.buttons=ButtonState::red;
+    f.tick();
+    CHECK(captured.buttons==ButtonState::green && f.c->snapshot().buttons==ButtonState::red);
+    CHECK(f.c->change()==change && f.storage.appendNumber==writes);
+    CHECK(!sync.due(4999,true,f.c->change()) && sync.due(5000,true,f.c->change()));
+    CHECK(encodeSnapshot(plain)==encodeSnapshot(captured));
+    Health health;
+    for (const char* build:{static_cast<const char*>(nullptr),"synthetic-fb02"}) {
+        std::string legacy, observed;
+        CHECK(encodeExchange(device,f.c->bootId(),plain,reports,legacy,build ? &health : nullptr,build));
+        CHECK(encodeExchange(device,f.c->bootId(),captured,reports,observed,build ? &health : nullptr,build));
+        CHECK(legacy==observed);
+    }
+}
 void syncCadence() {
     SyncPolicy s;
     CHECK(!s.due(0,false,1) && s.due(10,true,1)); s.sent(1);
@@ -788,6 +938,8 @@ int main(int argc,char** argv) {
     TEST(maximumLedgerAndDeferredReceiptsFit);
     TEST(stopUsesMemoryProofBeforeStorage);
     TEST(ackOnlySentAndPriorityReceipt); TEST(maintenanceGate); TEST(syncCadence); TEST(timeCodec);
+    TEST(physicalStartBootAndBounce); TEST(physicalStopReleaseAndMasks);
+    TEST(physicalStartControlGuards); TEST(physicalSnapshotAndCadence);
     test("wireVectors",[&] { CHECK(argc==2); wireVectors(argv[1]); });
     std::cout<<"TOTAL "<<pass<<" PASS, "<<fail<<" FAIL\n";
     return fail!=0;

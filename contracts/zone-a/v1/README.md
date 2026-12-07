@@ -114,3 +114,36 @@ is not a rollback step. Host/build proof does not establish device or flow.
 reports and journal compatibility. [Extension shapes](schedule-controls.schema.json)
 check the added objects. The legacy v1 and quiet-health schemas describe the
 unchanged fields and traffic from peers using those contracts.
+
+## Optional physical button state (FB02)
+
+A release controller may send one `X-MiGarden-Button-State` request header
+on the existing exchange. The two bits describe the physical inputs, with
+bit 0 for green START and bit 1 for red STOP.
+
+| Value | Green | Red |
+| --- | --- | --- |
+| `v1-0` | Released | Released |
+| `v1-1` | Pressed | Released |
+| `v1-2` | Released | Pressed |
+| `v1-3` | Pressed | Pressed |
+
+The controller copies the filtered input levels in the same control-executor
+snapshot as the request body, using the existing GPIO reads. Green settles
+for 35 ms on press and release. A green button held at boot can be reported
+as pressed once stable. Opening still requires a stable release and a fresh
+press. Red is pressed on the first sampled LOW and stays pressed until a
+35 ms stable release. A held level can remain visible through a session
+deadline or a block. Short presses between exchanges may be missed.
+
+When either input is unknown, GPIO setup fails, or the optional header cannot
+be set, the exchange proceeds without it. LAB and the host simulator omit the
+header. Older recipients can ignore it. The body, extension offers/echoes,
+ACK, retries and cadence keep their existing contracts. Button observations
+create no request, wake, journal entry or storage write.
+
+A recipient may expose the observation only after the authenticated,
+matching device/Zone/binding/boot/epoch snapshot is accepted and durably
+committed. Treat absent, repeated or invalid headers as unavailable for that
+sample. A retry or replay must not refresh an earlier observation. Apply the
+same snapshot provenance and freshness checks when reading the observation.
